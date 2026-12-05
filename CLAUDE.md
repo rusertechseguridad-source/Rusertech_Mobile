@@ -31,9 +31,34 @@ base Supabase del SaaS.
 - Teléfono de pruebas: Redmi Note 8 (`ginkgo`, serie `15ee0514`), Android 11,
   MIUI.
 
-## Estado al retomar (actualizado el 05/12/2026, tarde)
+## Estado al retomar (actualizado el 05/12/2026, noche)
 
-- Todo pusheado a `origin/main` hasta `4d763af` (05/12). Commits del 05/12:
+- **Corrección de `1c66d14` APROBADA por el auditor y pusheada** (05/12):
+  `6e378f4` fix(service) evidencia de vehículo · `8be64b7` feat(ui) ID de
+  viaje y versión al pie, 1.1.0 (2) · `3acf712` docs del HUB. APK instalado
+  en el Redmi = SHA-256 `6FB4378A…6069` (corresponde a `8be64b7`).
+  Revisión completa en `Rusertech_Auditoria\REVISION_AUDITOR_1c66d14.md`.
+  Estado de los hallazgos:
+  - H1 ⚠️ el auto-resume por TIEMPO caminando no se simuló: la prueba de
+    caminata con la parada declarada dura 5 min o más; si sale un
+    `MOB_RESUME` con `criterio: "tiempo"`, avisar antes de seguir.
+  - H2 ⚠️ parada declarada en marcha: el ancla se fija solo en un fix
+    detenido. Diff entregado al auditor; va en un commit aparte después de
+    su revisión.
+  - H3 ⚠️ parada NO declarada + conductor caminando: propuesta del auditor
+    (salir del radio mueve el ancla pero no reinicia el reloj del MOB_STOP).
+    La decide Gustavo; no implementar todavía.
+  - H4 🟡 limitación conocida (ver abajo).
+  - H5 🟡 y H6 🟡: sin acción.
+- **Limitación conocida (H4): el teléfono acompaña al CONDUCTOR, no al
+  camión.** Si deja el camión en la playa y se va en otro vehículo, sale un
+  `MOB_RESUME` con `criterio: "distancia"` aunque el camión siga en el
+  depósito. No tiene solución sin una señal del propio vehículo.
+- **Carpeta `docs/`**: `openapi.yaml` (contrato OpenAPI 3.1 de la Mobile
+  API) y `BASE_DE_DATOS.md` (las 12 tablas del flujo mobile y la
+  compatibilidad con el HUB). **La fuente de verdad es el repo de la API**;
+  esta copia es referencia: si cambia un endpoint, se actualiza primero allá.
+- Commits anteriores del 05/12, pusheados hasta `4d763af`:
   `9a45bf4` eventos manuales sin tripId · `cefde17` ubicación sin agrupar
   posiciones · `b17705f` reloj del MOB_STOP durante parada declarada ·
   `c5a36cc` fila Pendientes fija · `1357947` número del operador ·
@@ -54,15 +79,43 @@ base Supabase del SaaS.
   lotes confirmada y MOB_STOP correctos. Fallaron el auto-resume caminando y
   el intervalo (oscilaba 5 s ↔ 30 s); el botón Finalizar quedaba fuera de
   pantalla. Corregido en `50c4854` y `1c66d14`; **sin probar en campo**.
-- Detección de movimiento (`1c66d14`):
-  - `MotionWindow` compara cada fix contra el de ~30 s atrás (≥ 25 m y más
-    que la suma de precisiones). Solo SOSTIENE el movimiento, no inicia
-    episodios. Con esto caminar sí cuenta como movimiento.
-  - Efecto colateral posible: el inicio de una parada puede demorarse ~30 s,
-    así que el MOB_STOP puede salir ~30 s más tarde que antes.
-  - Auto-resume por TIEMPO (movimiento sostenido) o por DISTANCIA (más de
-    300 m del primer fix con la parada declarada). El `MOB_RESUME` lleva en
-    Meta `auto=true` y `criterio=tiempo|distancia`.
+- **Decisión de producto (05/12, auditor + Gustavo): caminar NO cancela una
+  parada declarada.** El teléfono es del conductor: si baja a caminar (baño,
+  oficina de la terminal, papeles), el vehículo sigue parado. `1c66d14` lo
+  violaba y se corrigió:
+  - `MotionWindow` con umbral de 25 m se usa solo en
+    `LocationManager.adaptInterval`, para la cadencia de muestreo: a pie el
+    intervalo queda en 5 s, sin disparar eventos.
+  - En `TrackingService`, el auto-resume por DISTANCIA (más de 300 m del
+    primer fix de la parada declarada) exige evidencia de VEHÍCULO en ese
+    fix: velocidad válida ≥ 4 m/s (`VEHICLE_SPEED_MS`, ≈ 14 km/h) en DOS
+    fixes seguidos, o ≥ 200 m en ~30 s (`VEHICLE_WINDOW_DISPLACEMENT_M`) y
+    más que la suma de precisiones. Calibrado con datos reales: la primera
+    versión (un fix ≥ 2 m/s o 75 m) daba auto-resume falso caminando en 115
+    de 176 paradas simuladas, porque caminando hay picos de velocidad de
+    hasta 3,2 m/s y saltos de GPS de hasta 155 m en 30 s.
+  - El auto-resume por TIEMPO (3 min de movimiento continuo) cubre el
+    tránsito lento: compara cada punto con el anterior (≥ 10 m cada 5 s ≈
+    7 km/h). Caminando (~6,5 m por punto) se corta.
+  - El `MOB_RESUME` lleva en Meta `auto=true` y `criterio=tiempo|distancia`.
+  - Pendientes de decisión (preexistentes, informados por el agente
+    auditor): (1) en una parada NO declarada, el conductor que camina
+    reinicia el reloj del MOB_STOP (sale del radio de 50 m), así que la
+    señal de seguridad no sale mientras camina; (2) si se declara la parada
+    en marcha, el ancla queda donde se tocó el botón y el auto-resume por
+    distancia puede salir al seguir manejando.
+- Prueba en AUTO del 05/12 (viaje `41362390-…`, 15:45–16:03, ~6 km, build
+  `4d763af`): 128 puntos, 4 eventos y 1 foto con el tripId, todo
+  sincronizado. Destino intermedio a las 15:46:19; reanudación automática
+  por distancia a las 15:48:32, 38 s después de arrancar (~25 km/h). Sin
+  MOB_STOP (no hubo paradas largas sin declarar). Emails con el asunto
+  nuevo verificados por Gustavo. El SaaS web no está activo: por ahora se
+  prueba solo la parte mobile.
+- **Auditoría:** todo cambio en `service/` (`TrackingService`,
+  `LocationManager`, `MotionWindow`) pasa por el auditor externo ANTES del
+  push. Antes de cada commit se corre además un agente auditor de solo
+  lectura (diff + código + Room + base de producción con SELECT) y su
+  informe acompaña al diff.
 - Mapa (`4d763af`): `TrailGeometry` hace Douglas-Peucker (8 m) + Catmull-Rom
   centrípeta, y corta en los huecos de más de 200 m. Switch "Puntos" (apagado
   por defecto) con hora, velocidad y precisión de cada posición. Verificado en
@@ -81,22 +134,39 @@ base Supabase del SaaS.
   - `uiautomator dump` falla en MIUI.
   - El PIN del teléfono es de Gustavo: si está bloqueado, se le pide.
 
-### Próximo: Bloque 2 (custodia), acordado para la tarde del 05/12
+### Próximo: bloqueantes de salida (Bloque 2 EN PAUSA)
 
-Commit de por medio (OK permanente de Gustavo para commits del Bloque 2; el
-push y el deploy se piden aparte). Orden propuesto:
+Primero, en este orden:
+1. H2 (ancla en un fix detenido): revisión del auditor, commit y APK.
+2. Campo con el APK que incluya H2:
+   - caminata de 5 min o más con la parada declarada → sin `MOB_RESUME`
+     (H1);
+   - arranque en auto con la parada declarada → `MOB_RESUME` con
+     `criterio: "distancia"`;
+   - declarar la parada en marcha a más de 500 m del lugar → sin
+     `MOB_RESUME` por distancia;
+   - tránsito a 8–10 km/h → `MOB_RESUME` con `criterio: "tiempo"`;
+   - ID de viaje visible con un viaje activo.
+3. Doze (B1) y batería (B2) con el build actual: nunca se probaron.
+4. H3 y el watchdog de silencio en la API: los decide Gustavo después de
+   las pruebas de salida.
 
-1. GPS falso (`isMock` / `isFromMockProvider`): evento nuevo `MOB_` y marca
-   en Meta. El punto se guarda igual: el recorrido es evidencia.
-2. SOS desde la notificación del servicio (y luego un tile de Quick Settings).
-3. Alertas de manipulación: GPS apagado, permiso revocado, modo avión. La app
-   forzada no se detecta desde el teléfono: la detecta el servidor (punto 5).
-4. Check-in "hombre muerto", con `AlarmManager` (regla 7).
-5. Watchdog de silencio en el servidor: cron de Vercel. Si necesita esquema,
-   se reporta: no se toca la base desde la API.
+Bloque 2 (custodia) en pausa: es alcance nuevo y se prioriza con Gustavo y
+el auditor después de cerrar lo anterior. Candidatos: GPS falso, SOS desde
+la notificación o un tile, alertas de manipulación (GPS apagado, permiso
+revocado, modo avión), check-in "hombre muerto". Idea anotada: alerta
+"conductor separado del vehículo" (alejarse caminando de un vehículo
+detenido). Cada código `MOB_` nuevo se agrega también a
+`EVENT_LABEL_BY_CODE` en `src/lib/config.ts` de la API.
 
-Cada código `MOB_` nuevo se agrega también a `EVENT_LABEL_BY_CODE` en
-`src/lib/config.ts` de la API (asunto legible del email).
+**Watchdog de silencio** (avisar cuando un vehículo con viaje en curso deja
+de reportar: teléfono apagado, sin batería, app cerrada, sin señal): el SaaS
+ya lo tiene (condición SIN_REPORTE, `barrerSinReporte`), pero hoy el SaaS NO
+está activo, así que nadie vigila el silencio. **Decisión de Gustavo
+(05/12): hacerlo también en la Mobile API**; un aviso duplicado es
+preferible a ninguno. Con un interruptor (variable de entorno en Vercel)
+para apagarlo cuando el SaaS esté activo, si molesta. El auditor externo lo
+había sacado del plan: se le informa como decisión de producto.
 
 Después, Bloque 3: parametría por administrador del tenant desde la app,
 por conductor. Requiere backend y esquema nuevo en la base del SaaS (reportar).
