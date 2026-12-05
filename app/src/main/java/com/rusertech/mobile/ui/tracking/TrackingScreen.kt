@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -452,192 +454,199 @@ fun TrackingScreen(
         modifier = Modifier.fillMaxSize().background(deepSpaceGradient()).padding(20.dp).systemBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // ... (Error Banners)
-        if (accessRevoked) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = SOSRed.copy(alpha = 0.15f)
-            ) {
-                Text("Tu acceso fue desactivado por el operador. Contactalo si es un error.", modifier = Modifier.padding(12.dp), color = SOSRed, fontSize = 12.sp)
+        // Contenido informativo con scroll propio; los botones de acción quedan
+        // FUERA de esta columna, fijos abajo: en pantallas chicas o con
+        // banners activos, "Finalizar Viaje" nunca queda fuera de la vista.
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (accessRevoked) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = SOSRed.copy(alpha = 0.15f)
+                ) {
+                    Text("Tu acceso fue desactivado por el operador. Contactalo si es un error.", modifier = Modifier.padding(12.dp), color = SOSRed, fontSize = 12.sp)
+                }
             }
-        }
-        if (credentialWarning && !accessRevoked) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = WarningAmber.copy(alpha = 0.15f)
-            ) {
-                Text("Tu API Key no es válida. El tracking sigue activo y guardando localmente.", modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp)
+            if (credentialWarning && !accessRevoked) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = WarningAmber.copy(alpha = 0.15f)
+                ) {
+                    Text("Tu API Key no es válida. El tracking sigue activo y guardando localmente.", modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp)
+                }
             }
-        }
-        // C1: advertencia SIEMPRE visible mientras falte "Permitir todo el
-        // tiempo". Tap → Settings de la app.
-        if (!hasBgPermission) {
-            Surface(
-                onClick = openAppSettings,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = WarningAmber.copy(alpha = 0.15f)
-            ) {
-                Text(
-                    stringResource(R.string.permission_background_banner),
-                    modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp
-                )
+            // C1: advertencia SIEMPRE visible mientras falte "Permitir todo el
+            // tiempo". Tap → Settings de la app.
+            if (!hasBgPermission) {
+                Surface(
+                    onClick = openAppSettings,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = WarningAmber.copy(alpha = 0.15f)
+                ) {
+                    Text(
+                        stringResource(R.string.permission_background_banner),
+                        modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp
+                    )
+                }
             }
-        }
-        // Header
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text(if (activeTrip != null) "VIAJE ACTIVO" else "SEGUIMIENTO LIBRE", fontSize = 17.sp, fontWeight = FontWeight.W500, color = if (activeTrip != null) TechGlowCyan else TextPrimary)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusBadge(if (isTracking) stringResource(R.string.tracking_active) else stringResource(R.string.tracking_stopped),
-                    if (isTracking) SuccessGreen else TextMuted)
-                Spacer(Modifier.width(8.dp))
-                // Solo permitimos logout si no hay viaje activo. Si hay viaje activo, obligamos a cerrarlo.
-                // B7: abre la confirmación con texto (antes navegaba directo
-                // SIN ejecutar el logout real — la purga nunca corría).
-                if (activeTrip == null) {
-                    IconButton(onClick = { showLogoutDialog = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, "Cerrar sesión", tint = TextSecondary) }
+            // Header
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text(if (activeTrip != null) "VIAJE ACTIVO" else "SEGUIMIENTO LIBRE", fontSize = 17.sp, fontWeight = FontWeight.W500, color = if (activeTrip != null) TechGlowCyan else TextPrimary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusBadge(if (isTracking) stringResource(R.string.tracking_active) else stringResource(R.string.tracking_stopped),
+                        if (isTracking) SuccessGreen else TextMuted)
+                    Spacer(Modifier.width(8.dp))
+                    // Solo permitimos logout si no hay viaje activo. Si hay viaje activo, obligamos a cerrarlo.
+                    // B7: abre la confirmación con texto (antes navegaba directo
+                    // SIN ejecutar el logout real — la purga nunca corría).
+                    if (activeTrip == null) {
+                        IconButton(onClick = { showLogoutDialog = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, "Cerrar sesión", tint = TextSecondary) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            
+            // Información del Viaje (si existe)
+            activeTrip?.let { trip ->
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                    shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha=0.5f))) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Origen: ${trip.origin}", fontSize = 13.sp, color = TextPrimary)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Destino: ${trip.destination}", fontSize = 13.sp, color = TextPrimary)
+                        if (trip.cargoType.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("Carga: ${trip.cargoType}", fontSize = 12.sp, color = TextSecondary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            // FIX-10: estado operativo — siempre visible; tap abre el selector.
+            // Disponible con tracking activo, en Modo Viaje y en Tracking Libre.
+            if (isTracking) {
+                // B1: parada DECLARADA = azul (legítima); el ámbar queda reservado
+                // para la señal de seguridad (MOB_STOP, parada NO declarada).
+                val stateAccent = driverStateColor(driverState)
+                Surface(
+                    onClick = { showStateSheet = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (driverState.isDeclaredStop) stateAccent.copy(alpha = 0.12f) else SurfaceCard,
+                    border = BorderStroke(0.5.dp, if (driverState.isDeclaredStop) stateAccent else SurfaceBorder)
+                ) {
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(driverStateIcon(driverState), fontSize = 18.sp)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("Estado", fontSize = 11.sp, color = TextMuted)
+                                    Text(
+                                        driverState.displayName, fontSize = 14.sp, fontWeight = FontWeight.W600,
+                                        color = if (driverState.isDeclaredStop) stateAccent else TextPrimary
+                                    )
+                                }
+                            }
+                            Text("Cambiar", fontSize = 12.sp, color = TechGlowCyan, fontWeight = FontWeight.W500)
+                        }
+                        // A4: con una parada declarada, volver a "En
+                        // viaje" es UN toque — sin abrir el selector. El conductor
+                        // se olvida siempre, y mientras tanto el MOB_STOP
+                        // automático queda suprimido (se pierde la señal de
+                        // seguridad). El auto-resume por movimiento sigue como red.
+                        if (driverState.isDeclaredStop) {
+                            HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
+                            TextButton(
+                                onClick = { viewModel.declareState(DriverState.EN_ROUTE) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "▶  Reanudar viaje",
+                                    fontSize = 14.sp, fontWeight = FontWeight.W600, color = TechGlowCyan
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            // Velocímetro
+            Box(modifier = Modifier.size(140.dp).border(3.dp,
+                if (isTracking) techGlowGradient() else Brush.linearGradient(listOf(SurfaceBorder, SurfaceBorder)), CircleShape),
+                contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val kmh = lastLocation?.let { (it.speed * 3.6f).toInt() } ?: 0
+                    Text("$kmh", fontSize = 40.sp, fontWeight = FontWeight.W500, color = TextPrimary)
+                    Text("km/h", fontSize = 13.sp, color = TextSecondary)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            // Card de estado
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, SurfaceBorder)) {
+                Column(Modifier.padding(14.dp)) {
+                    StatusRow("GPS", lastLocation != null, "Precisión ${lastLocation?.accuracy?.toInt() ?: 0}m", "Buscando señal")
+                    StatusRow("Red", isOnline, "Conectado", "Sin conexión")
+                    StatusRow("Tracking", isTracking, "Activo", "Detenido")
+                    StatusRow("Batería", battery > 20, "$battery%", "$battery% (baja)")
+                    // B4: distancia recorrida desde que arrancó el seguimiento.
+                    if (isTracking || sessionDistanceM > 0f) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
+                            Text("Distancia", fontSize = 13.sp, color = TextSecondary)
+                            Text(
+                                if (sessionDistanceM >= 1000f) "%.1f km".format(sessionDistanceM / 1000f)
+                                else "${sessionDistanceM.toInt()} m",
+                                fontSize = 13.sp, color = TextPrimary
+                            )
+                        }
+                    }
+                    // "Última posición": la dirección resuelta vive DENTRO de la
+                    // caja de datos, debajo de la distancia — es parte de la
+                    // información de la sesión, no un texto suelto. Si el
+                    // geocoding no resolvió, coordenadas: el dato nunca
+                    // desaparece por un fallo de red.
+                    lastLocation?.let { loc ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Text("Última posición", fontSize = 13.sp, color = TextSecondary)
+                            Spacer(Modifier.height(2.dp))
+                            val address = currentAddress
+                            if (address != null) {
+                                Text(address, fontSize = 13.sp, color = TextPrimary)
+                            } else {
+                                Text(
+                                    "${"%.6f".format(loc.latitude)}, ${"%.6f".format(loc.longitude)}",
+                                    fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TextPrimary
+                                )
+                            }
+                        }
+                    }
+                    // La fila está siempre presente: si apareciera solo con
+                    // pendientes, cada envío la mostraría y ocultaría, y el
+                    // contenido de abajo (botón Finalizar) saltaría de lugar.
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
+                        Text("Pendientes", fontSize = 13.sp, color = TextSecondary)
+                        Text(
+                            "$pendingCount", fontSize = 13.sp,
+                            color = if (pendingCount > 0) WarningAmber else TextMuted
+                        )
+                    }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
-        
-        // Información del Viaje (si existe)
-        activeTrip?.let { trip ->
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha=0.5f))) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("Origen: ${trip.origin}", fontSize = 13.sp, color = TextPrimary)
-                    Spacer(Modifier.height(4.dp))
-                    Text("Destino: ${trip.destination}", fontSize = 13.sp, color = TextPrimary)
-                    if (trip.cargoType.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text("Carga: ${trip.cargoType}", fontSize = 12.sp, color = TextSecondary)
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-        }
 
-        // FIX-10: estado operativo — siempre visible; tap abre el selector.
-        // Disponible con tracking activo, en Modo Viaje y en Tracking Libre.
-        if (isTracking) {
-            // B1: parada DECLARADA = azul (legítima); el ámbar queda reservado
-            // para la señal de seguridad (MOB_STOP, parada NO declarada).
-            val stateAccent = driverStateColor(driverState)
-            Surface(
-                onClick = { showStateSheet = true },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (driverState.isDeclaredStop) stateAccent.copy(alpha = 0.12f) else SurfaceCard,
-                border = BorderStroke(0.5.dp, if (driverState.isDeclaredStop) stateAccent else SurfaceBorder)
-            ) {
-                Column {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(driverStateIcon(driverState), fontSize = 18.sp)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text("Estado", fontSize = 11.sp, color = TextMuted)
-                                Text(
-                                    driverState.displayName, fontSize = 14.sp, fontWeight = FontWeight.W600,
-                                    color = if (driverState.isDeclaredStop) stateAccent else TextPrimary
-                                )
-                            }
-                        }
-                        Text("Cambiar", fontSize = 12.sp, color = TechGlowCyan, fontWeight = FontWeight.W500)
-                    }
-                    // A4: con una parada declarada, volver a "En
-                    // viaje" es UN toque — sin abrir el selector. El conductor
-                    // se olvida siempre, y mientras tanto el MOB_STOP
-                    // automático queda suprimido (se pierde la señal de
-                    // seguridad). El auto-resume por movimiento sigue como red.
-                    if (driverState.isDeclaredStop) {
-                        HorizontalDivider(thickness = 0.5.dp, color = SurfaceBorder)
-                        TextButton(
-                            onClick = { viewModel.declareState(DriverState.EN_ROUTE) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                "▶  Reanudar viaje",
-                                fontSize = 14.sp, fontWeight = FontWeight.W600, color = TechGlowCyan
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-        }
-
-        // Velocímetro
-        Box(modifier = Modifier.size(140.dp).border(3.dp,
-            if (isTracking) techGlowGradient() else Brush.linearGradient(listOf(SurfaceBorder, SurfaceBorder)), CircleShape),
-            contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val kmh = lastLocation?.let { (it.speed * 3.6f).toInt() } ?: 0
-                Text("$kmh", fontSize = 40.sp, fontWeight = FontWeight.W500, color = TextPrimary)
-                Text("km/h", fontSize = 13.sp, color = TextSecondary)
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        // Card de estado
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-            shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, SurfaceBorder)) {
-            Column(Modifier.padding(14.dp)) {
-                StatusRow("GPS", lastLocation != null, "Precisión ${lastLocation?.accuracy?.toInt() ?: 0}m", "Buscando señal")
-                StatusRow("Red", isOnline, "Conectado", "Sin conexión")
-                StatusRow("Tracking", isTracking, "Activo", "Detenido")
-                StatusRow("Batería", battery > 20, "$battery%", "$battery% (baja)")
-                // B4: distancia recorrida desde que arrancó el seguimiento.
-                if (isTracking || sessionDistanceM > 0f) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
-                        Text("Distancia", fontSize = 13.sp, color = TextSecondary)
-                        Text(
-                            if (sessionDistanceM >= 1000f) "%.1f km".format(sessionDistanceM / 1000f)
-                            else "${sessionDistanceM.toInt()} m",
-                            fontSize = 13.sp, color = TextPrimary
-                        )
-                    }
-                }
-                // "Última posición": la dirección resuelta vive DENTRO de la
-                // caja de datos, debajo de la distancia — es parte de la
-                // información de la sesión, no un texto suelto. Si el
-                // geocoding no resolvió, coordenadas: el dato nunca
-                // desaparece por un fallo de red.
-                lastLocation?.let { loc ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Text("Última posición", fontSize = 13.sp, color = TextSecondary)
-                        Spacer(Modifier.height(2.dp))
-                        val address = currentAddress
-                        if (address != null) {
-                            Text(address, fontSize = 13.sp, color = TextPrimary)
-                        } else {
-                            Text(
-                                "${"%.6f".format(loc.latitude)}, ${"%.6f".format(loc.longitude)}",
-                                fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TextPrimary
-                            )
-                        }
-                    }
-                }
-                // La fila está siempre presente: si apareciera solo con
-                // pendientes, cada envío la mostraría y ocultaría, y el
-                // contenido de abajo (botón Finalizar) saltaría de lugar.
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
-                    Text("Pendientes", fontSize = 13.sp, color = TextSecondary)
-                    Text(
-                        "$pendingCount", fontSize = 13.sp,
-                        color = if (pendingCount > 0) WarningAmber else TextMuted
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        
         // Botones de acción
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = onNavigateToEvents, modifier = Modifier.weight(1f).height(48.dp),
