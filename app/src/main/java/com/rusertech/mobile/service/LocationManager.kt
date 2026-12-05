@@ -57,6 +57,8 @@ class LocationManager @Inject constructor(
     private var lastFix: Location? = null
     private var inMovingMode = true      // arrancar rápido: primer fix ya
     private var stillStreak = 0          // fixes consecutivos sin movimiento
+    // Movimiento lento (a pie, maniobras): desplazamiento acumulado en ~30 s.
+    private val motionWindow = MotionWindow()
 
     fun startUpdates(config: OperationalConfig) {
         if (callback != null) return
@@ -101,6 +103,7 @@ class LocationManager @Inject constructor(
         lastFix = null
         inMovingMode = true
         stillStreak = 0
+        motionWindow.clear()
         currentInterval = config.intervalMovingMs
     }
 
@@ -125,11 +128,17 @@ class LocationManager @Inject constructor(
     private fun adaptInterval(loc: Location) {
         val speedValid = loc.hasSpeed()
         val displacement = lastFix?.distanceTo(loc)
+        // Desplazamiento en ~30 s: sostiene el modo movimiento a paso lento,
+        // donde cada salto entre fixes de 5 s (~6 m a pie) queda por debajo
+        // del mínimo. Sin esto, caminando el intervalo oscilaba 5 s ↔ 30 s
+        // cada medio minuto (re-registro constante del request).
+        val windowMoving = motionWindow.addAndCheck(loc)
 
         val movementSignal = if (inMovingMode) {
             // Para SOSTENER movimiento alcanza una señal débil...
             (speedValid && loc.speed >= SPEED_EXIT_MOVING_MS) ||
-                (displacement != null && displacement >= config.minDisplacementMeters)
+                (displacement != null && displacement >= config.minDisplacementMeters) ||
+                windowMoving
         } else {
             // ...para ENTRAR hace falta una fuerte (histéresis).
             (speedValid && loc.speed >= SPEED_ENTER_MOVING_MS) ||

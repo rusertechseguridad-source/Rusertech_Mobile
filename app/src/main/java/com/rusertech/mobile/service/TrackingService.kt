@@ -76,6 +76,12 @@ class TrackingService : Service() {
     // fixes lleguen sin velocidad (hasSpeed=false, más de la mitad de un
     // turno real). Null = no hay episodio de movimiento.
     private var lastMovementPoint: Location? = null
+    // Desplazamiento en ~30 s: sostiene el episodio de movimiento a paso lento
+    // (a pie, maniobras), donde cada salto entre fixes queda bajo el mínimo.
+    private val motionWindow = MotionWindow()
+    // Primer fix con la parada declarada vigente: referencia del auto-resume
+    // por distancia. Null sin parada declarada.
+    private var declaredStopAnchor: Location? = null
     // Filtro de persistencia (antes vivía en LocationManager como filtro del
     // OS; ahora los puntos quietos SÍ llegan para la lógica de paradas, pero
     // no se persiste cada uno).
@@ -92,6 +98,12 @@ class TrackingService : Service() {
         // estacionado (incluso con precisión de 50 m aceptada por el filtro),
         // y un vehículo en marcha lo cruza en segundos aun a paso de hombre.
         private const val STOP_RADIUS_M = 50f
+        // Auto-resume por distancia: alejarse más que esto del lugar donde se
+        // declaró la parada es evidencia inequívoca de que la parada terminó,
+        // a pie o en vehículo, sin depender de la cadencia de fixes. Muy por
+        // encima del jitter (≤ 50 m aceptados) y del tamaño de una playa de
+        // carga típica.
+        private const val AUTO_RESUME_DISTANCE_M = 300f
         private const val NOTIFICATION_ID = 1001
         private const val REVOKED_NOTIFICATION_ID = 1002
         private const val CREDENTIAL_WARNING_NOTIFICATION_ID = 1003
@@ -156,6 +168,7 @@ class TrackingService : Service() {
             // es la línea base del reloj de silencio del heartbeat.
             vehicleStoppedSince = 0L; stopEventSent = false; wasDeclared = false; movingSince = 0L
             stopAnchor = null; lastMovementPoint = null; lastSaved = null
+            declaredStopAnchor = null; motionWindow.clear()
             lastSavedAt = System.currentTimeMillis()
             _sessionDistanceM.value = 0f  // B4: distancia por sesión
             locationManager.startUpdates(config)
@@ -270,10 +283,29 @@ class TrackingService : Service() {
         val sustainedMovement = lastMovementPoint?.let {
             it.distanceTo(location) >= config.minDisplacementMeters
         } ?: false
-        val isMoving = fastEnough || leftStopRadius || sustainedMovement
+        //  4. desplazamiento en ~30 s (MotionWindow), también solo SOSTIENE:
+        //     a paso lento (a pie, maniobras) cada salto entre fixes de 5 s
+        //     queda bajo el mínimo y la señal 3 sola cortaba el episodio.
+        val windowMoving = motionWindow.addAndCheck(location)
+        val isMoving = fastEnough || leftStopRadius || sustainedMovement ||
+            (lastMovementPoint != null && windowMoving)
         // La referencia sobrevive a la limpieza del ancla y muere con el episodio.
         lastMovementPoint = if (isMoving) location else null
         val driverState = DriverState.fromValue(userPreferences.driverStateSnapshot())
+
+        // Auto-resume por distancia: el ancla es el primer fix con la parada
+        // declarada vigente. Alejarse más de AUTO_RESUME_DISTANCE_M termina la
+        // parada aunque los fixes lleguen espaciados o el movimiento no sea
+        // continuo (a pie, tránsito detenido a ratos).
+        if (driverState?.isDeclaredStop == true) {
+            val anchor = declaredStopAnchor ?: location.also { declaredStopAnchor = it }
+            if (anchor.distanceTo(location) > AUTO_RESUME_DISTANCE_M) {
+                autoResume(id, location, tripId, criterion = "distancia")
+                return
+            }
+        } else {
+            declaredStopAnchor = null
+        }
 
         if (!isMoving) {
             movingSince = 0L
@@ -322,15 +354,27 @@ class TrackingService : Service() {
             if (driverState?.isDeclaredStop == true) {
                 if (movingSince == 0L) movingSince = now
                 if (now - movingSince >= config.autoResumeMs) {
-                    userPreferences.setDriverState(DriverState.EN_ROUTE.value)
-                    eventRepository.createEvent(EventType.RESUME, id, location.latitude, location.longitude,
-                        metadata = mapOf("auto" to "true"), tripId = tripId)
-                    movingSince = 0L
+                    autoResume(id, location, tripId, criterion = "tiempo")
                 }
             } else {
                 movingSince = 0L
             }
         }
+    }
+
+    /**
+     * MOB_RESUME automático: el conductor declaró una parada y se fue sin
+     * reanudar. Vuelve a en_route. [criterion] queda en Meta para que el
+     * operador sepa qué lo disparó: "tiempo" (movimiento continuo durante
+     * autoResumeMinutes) o "distancia" (más de AUTO_RESUME_DISTANCE_M del
+     * lugar donde se declaró la parada).
+     */
+    private suspend fun autoResume(id: UserIdentity, location: Location, tripId: String?, criterion: String) {
+        userPreferences.setDriverState(DriverState.EN_ROUTE.value)
+        eventRepository.createEvent(EventType.RESUME, id, location.latitude, location.longitude,
+            metadata = mapOf("auto" to "true", "criterio" to criterion), tripId = tripId)
+        movingSince = 0L
+        declaredStopAnchor = null
     }
 
     /**

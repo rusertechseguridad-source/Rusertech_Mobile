@@ -1,0 +1,55 @@
+package com.rusertech.mobile.service
+
+import android.location.Location
+
+/**
+ * Desplazamiento en una ventana de tiempo, para detectar movimiento lento
+ * (a pie, maniobras en playa de carga, tránsito a paso de hombre).
+ *
+ * Comparar cada fix solo contra el anterior falla cuando los fixes llegan
+ * seguidos: caminando a ~1,3 m/s con fixes cada 5 s, cada salto es de ~6 m,
+ * por debajo del desplazamiento mínimo, y el movimiento real queda invisible.
+ * Acá se compara contra el fix más reciente que tenga al menos [windowMs] de
+ * antigüedad: el desplazamiento acumulado en ~30 s sí es claro (~40 m).
+ *
+ * Contra el jitter de GPS estacionado, el desplazamiento tiene que superar
+ * también la suma de las precisiones de ambos fixes: con fixes malos
+ * (40–50 m) el ruido no alcanza para declarar movimiento.
+ */
+class MotionWindow(
+    private val windowMs: Long = WINDOW_MS,
+    private val minDisplacementM: Float = MIN_DISPLACEMENT_M
+) {
+    companion object {
+        const val WINDOW_MS = 30_000L
+        const val MIN_DISPLACEMENT_M = 25f
+        // Tolerancia de edad de la referencia: en reposo los fixes llegan cada
+        // ~30 s con variación de ±2 s; sin margen, un fix de 29,9 s no serviría.
+        private const val AGE_TOLERANCE_MS = 3_000L
+        // Se conservan fixes hasta el triple de la ventana: alcanza para tener
+        // siempre una referencia y acota la memoria.
+        private const val KEEP_MS = WINDOW_MS * 3
+    }
+
+    private val fixes = ArrayDeque<Location>()
+
+    /**
+     * Registra [loc] y devuelve true si, respecto de la referencia de la
+     * ventana, hubo un desplazamiento franco. false si no hay referencia aún.
+     */
+    fun addAndCheck(loc: Location): Boolean {
+        val now = loc.elapsedRealtimeNanos / 1_000_000
+        // Referencia: el fix más reciente con al menos windowMs de antigüedad.
+        val reference = fixes.lastOrNull { now - it.elapsedRealtimeNanos / 1_000_000 >= windowMs - AGE_TOLERANCE_MS }
+        fixes.addLast(loc)
+        while (fixes.isNotEmpty() && now - fixes.first().elapsedRealtimeNanos / 1_000_000 > KEEP_MS) {
+            fixes.removeFirst()
+        }
+        if (reference == null) return false
+        val displacement = reference.distanceTo(loc)
+        val noise = reference.accuracy + loc.accuracy
+        return displacement >= minDisplacementM && displacement > noise
+    }
+
+    fun clear() = fixes.clear()
+}
