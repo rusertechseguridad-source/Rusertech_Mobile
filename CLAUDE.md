@@ -12,7 +12,9 @@ Contexto para Claude Code. Leelo completo antes de tocar nada.
 - Antes de un cambio, decí qué vas a tocar y por qué. Después, cómo
   verificarlo en el teléfono.
 - Commits: vos proponés el mensaje y lo ejecutás solo si Gustavo dice que sí.
-  Nunca `push --force`, nunca reescribir historia.
+  Nunca `push --force`, nunca reescribir historia. Todo commit termina con la
+  línea `Rusertech® by Gustavo D. Gómez y equipo agente dev` y **sin**
+  `Co-Authored-By`.
 - Declarar siempre qué NO pudiste verificar.
 
 ## Qué es
@@ -29,26 +31,75 @@ base Supabase del SaaS.
 - Teléfono de pruebas: Redmi Note 8 (`ginkgo`, serie `15ee0514`), Android 11,
   MIUI.
 
-## Estado al retomar (actualizado el 05/12/2026)
+## Estado al retomar (actualizado el 05/12/2026, tarde)
 
-- Últimos commits (05/12, **sin push** hasta cerrar la Fase 3):
+- Todo pusheado a `origin/main` hasta `4d763af` (05/12). Commits del 05/12:
   `9a45bf4` eventos manuales sin tripId · `cefde17` ubicación sin agrupar
   posiciones · `b17705f` reloj del MOB_STOP durante parada declarada ·
-  `c5a36cc` fila Pendientes fija. Base anterior: `940ec45` (tandas 1 a 9).
-- El APK de debug instalado en el Redmi el 05/12 corresponde a `c5a36cc`
-  (SHA-256 `41271c01…d45d24a2`).
+  `c5a36cc` fila Pendientes fija · `1357947` número del operador ·
+  `d813ac9` el reloj del MOB_STOP se reinicia al reanudar (caso galpón) ·
+  `20f1f18` limpieza de comentario · `50c4854` botones de acción fijos abajo ·
+  `1c66d14` movimiento a paso lento y auto-resume por distancia ·
+  `4d763af` trazo del mapa más limpio y capa "Puntos".
+- APK de debug instalado en el Redmi el 05/12 13:03 = `4d763af`
+  (SHA-256 `0B7CF426…F178D36C`).
 - La base Supabase del SaaS (`rudaqsfgjorryuqayqyd`) está **ACTIVA**: login
-  200 y health ok el 04/12; puntos, eventos y viajes del Redmi verificados en
-  la base el 04 y el 05/12.
+  200 y health ok el 05/12 13:12 contra el deploy nuevo de la API.
 - Reauditoría por fases con un agente auditor (lectura de la base de
   producción): estado y evidencia en `Desktop\Rusertech_Auditoria\`
   (`RETOMADA_DIC_2026.md`). Fases 0, 1 y 2 aprobadas. La Fase 3 (prueba en
   campo del build actual) está escrita en `PROTOCOLO_FASE3.md` de esa carpeta
   y se ejecuta solo cuando Gustavo lo pida.
-- Efecto conocido de quitar los lotes de ubicación: caminando (~7 m cada 5 s)
-  no se alcanza el desplazamiento mínimo por fix, así que caminar no cuenta
-  como movimiento (el auto-resume caminando no dispara). Para vehículos no
-  cambia. Las pruebas de movimiento se hacen en vehículo.
+- Prueba en la calle A PIE del 05/12 (11:11–12:31, 201 puntos): ubicación sin
+  lotes confirmada y MOB_STOP correctos. Fallaron el auto-resume caminando y
+  el intervalo (oscilaba 5 s ↔ 30 s); el botón Finalizar quedaba fuera de
+  pantalla. Corregido en `50c4854` y `1c66d14`; **sin probar en campo**.
+- Detección de movimiento (`1c66d14`):
+  - `MotionWindow` compara cada fix contra el de ~30 s atrás (≥ 25 m y más
+    que la suma de precisiones). Solo SOSTIENE el movimiento, no inicia
+    episodios. Con esto caminar sí cuenta como movimiento.
+  - Efecto colateral posible: el inicio de una parada puede demorarse ~30 s,
+    así que el MOB_STOP puede salir ~30 s más tarde que antes.
+  - Auto-resume por TIEMPO (movimiento sostenido) o por DISTANCIA (más de
+    300 m del primer fix con la parada declarada). El `MOB_RESUME` lleva en
+    Meta `auto=true` y `criterio=tiempo|distancia`.
+- Mapa (`4d763af`): `TrailGeometry` hace Douglas-Peucker (8 m) + Catmull-Rom
+  centrípeta, y corta en los huecos de más de 200 m. Switch "Puntos" (apagado
+  por defecto) con hora, velocidad y precisión de cada posición. Verificado en
+  pantalla: los switches aparecen y responden. El trazo nuevo se validó
+  offline con los puntos de la caminata (copiados de Room); **dentro de la
+  app con un recorrido real todavía no se vio**. Al tocar "Finalizar" el
+  rastro del mapa se limpia (diseño).
+- Cómo probar desde la PC con el teléfono por USB (sin MCP de terceros):
+  - `adb shell screencap -p /sdcard/x.png` + `adb pull` para capturar.
+  - `adb shell input tap X Y` en píxeles del Redmi (1080×2340). Verificar
+    cada toque con una captura.
+  - `adb shell monkey -p com.rusertech.mobile -c android.intent.category.LAUNCHER 1`
+    para abrir la app.
+  - `adb exec-out run-as com.rusertech.mobile cat databases/rusertech_db`
+    (+ `-wal` y `-shm`) para copiar Room; los puntos están en `pending_locations`.
+  - `uiautomator dump` falla en MIUI.
+  - El PIN del teléfono es de Gustavo: si está bloqueado, se le pide.
+
+### Próximo: Bloque 2 (custodia), acordado para la tarde del 05/12
+
+Commit de por medio (OK permanente de Gustavo para commits del Bloque 2; el
+push y el deploy se piden aparte). Orden propuesto:
+
+1. GPS falso (`isMock` / `isFromMockProvider`): evento nuevo `MOB_` y marca
+   en Meta. El punto se guarda igual: el recorrido es evidencia.
+2. SOS desde la notificación del servicio (y luego un tile de Quick Settings).
+3. Alertas de manipulación: GPS apagado, permiso revocado, modo avión. La app
+   forzada no se detecta desde el teléfono: la detecta el servidor (punto 5).
+4. Check-in "hombre muerto", con `AlarmManager` (regla 7).
+5. Watchdog de silencio en el servidor: cron de Vercel. Si necesita esquema,
+   se reporta: no se toca la base desde la API.
+
+Cada código `MOB_` nuevo se agrega también a `EVENT_LABEL_BY_CODE` en
+`src/lib/config.ts` de la API (asunto legible del email).
+
+Después, Bloque 3: parametría por administrador del tenant desde la app,
+por conductor. Requiere backend y esquema nuevo en la base del SaaS (reportar).
 
 ### VERIFY de la tanda 9 (incorporado al protocolo de la Fase 3)
 
@@ -63,9 +114,10 @@ base Supabase del SaaS.
    Inverso: 20 min estacionado sin declarar → UN solo `MOB_STOP` (los 20 min
    son la duración de la prueba; el umbral es de 5 min).
 5. Mapa: hora en flechas y en "Última posición"; ícono de posición clavado al
-   alejar el zoom; curvas suaves, huecos de señal rectos. Si las flechas
-   apuntan al revés del sentido de marcha: quitar el signo `-` en
-   `arrow.rotation` (MapScreen.kt) — nunca se verificó en pantalla.
+   alejar el zoom; trazo sin ondulaciones, huecos de señal rectos; capa
+   "Puntos" con su popup. Las flechas marcan el sentido de marcha: si apuntan
+   al revés, quitar el signo `-` en `arrow.rotation` (MapScreen.kt). Nunca se
+   verificó en pantalla.
 6. Detener el Seguimiento Libre → diálogo → el mapa queda limpio; la
    telemetría en el servidor queda intacta.
 7. Destino intermedio con referencia ("Depósito Lugano") → aparece en el
@@ -73,15 +125,15 @@ base Supabase del SaaS.
 
 ### Otros pendientes conocidos
 
-- `operator_contact_phone` en `strings.xml` es un PLACEHOLDER
-  (`5491100000000`): cambiarlo por el número real antes de entregar a nadie.
+- `operator_contact_phone` = `5491166599334` (Gustavo, administrador
+  general). Cambiarlo si el contacto operativo pasa a ser otro.
+- Decisiones pendientes de Gustavo (no son código): plan pago de Supabase
+  (los proyectos gratuitos se pausan solos), dominio propio en Resend
+  (remitente) y keystore para la release firmada (`keystore.properties`).
 - C1 tras reboot (reanudación con permiso de background concedido) y la
   release minificada contra producción: nunca verificados.
 - 🟡 El timestamp de cada punto es `System.currentTimeMillis()` al procesar,
   no `location.time`.
-- 🟡 Caso borde del reloj del MOB_STOP: si durante una parada declarada no
-  llegan fixes (interior) y se reanuda, el reloj quedó en el último fix y el
-  MOB_STOP puede salir antes de 5 min después de reanudar.
 - Excluido / decidido, NO redebatir: `trip_type='free'` + ID de sesión
   (requiere base + backend), ACTION_CALL al 911, modo cartero, geocercas,
   métricas/PDF, flavors white-label.
