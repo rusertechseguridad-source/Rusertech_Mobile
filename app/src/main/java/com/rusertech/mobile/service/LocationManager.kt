@@ -58,7 +58,8 @@ class LocationManager @Inject constructor(
     private var inMovingMode = true      // arrancar rápido: primer fix ya
     private var stillStreak = 0          // fixes consecutivos sin movimiento
     // Movimiento lento (a pie, maniobras): desplazamiento acumulado en ~30 s.
-    private val motionWindow = MotionWindow()
+    // Solo gobierna la cadencia de muestreo, nunca eventos.
+    private val motionWindow = MotionWindow(minDisplacementM = MotionWindow.MIN_DISPLACEMENT_M)
 
     fun startUpdates(config: OperationalConfig) {
         if (callback != null) return

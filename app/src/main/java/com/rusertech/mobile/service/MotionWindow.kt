@@ -15,6 +15,13 @@ import android.location.Location
  * Contra el jitter de GPS estacionado, el desplazamiento tiene que superar
  * también la suma de las precisiones de ambos fixes: con fixes malos
  * (40–50 m) el ruido no alcanza para declarar movimiento.
+ *
+ * Dos usos con umbrales distintos:
+ *  - LocationManager (umbral por defecto, 25 m): solo la CADENCIA de
+ *    muestreo. A pie el intervalo se mantiene en modo movimiento y el
+ *    recorrido queda bien registrado; no dispara eventos.
+ *  - TrackingService (umbral de vehículo): evidencia de que el VEHÍCULO se
+ *    mueve, para paradas y auto-resume. Caminar no la alcanza.
  */
 class MotionWindow(
     private val windowMs: Long = WINDOW_MS,

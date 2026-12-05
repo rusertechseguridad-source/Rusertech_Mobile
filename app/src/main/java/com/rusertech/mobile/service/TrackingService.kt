@@ -76,9 +76,15 @@ class TrackingService : Service() {
     // fixes lleguen sin velocidad (hasSpeed=false, más de la mitad de un
     // turno real). Null = no hay episodio de movimiento.
     private var lastMovementPoint: Location? = null
-    // Desplazamiento en ~30 s: sostiene el episodio de movimiento a paso lento
-    // (a pie, maniobras), donde cada salto entre fixes queda bajo el mínimo.
-    private val motionWindow = MotionWindow()
+    // Desplazamiento en ~30 s con umbral de VEHÍCULO: evidencia de que el
+    // vehículo se mueve aunque los fixes lleguen sin velocidad. El umbral
+    // está por encima de una caminata: el teléfono es del conductor, y que
+    // camine (al baño, a la oficina de la terminal) no mueve el vehículo.
+    private val vehicleWindow = MotionWindow(minDisplacementM = VEHICLE_WINDOW_DISPLACEMENT_M)
+    // El fix anterior (distinto del actual) tenía velocidad válida de vehículo
+    // (≥ VEHICLE_SPEED_MS), y su instante, para descartar fixes repetidos.
+    private var previousFixVehicleSpeed = false
+    private var previousFixElapsedNs = 0L
     // Primer fix con la parada declarada vigente: referencia del auto-resume
     // por distancia. Null sin parada declarada.
     private var declaredStopAnchor: Location? = null
@@ -99,11 +105,19 @@ class TrackingService : Service() {
         // y un vehículo en marcha lo cruza en segundos aun a paso de hombre.
         private const val STOP_RADIUS_M = 50f
         // Auto-resume por distancia: alejarse más que esto del lugar donde se
-        // declaró la parada es evidencia inequívoca de que la parada terminó,
-        // a pie o en vehículo, sin depender de la cadencia de fixes. Muy por
+        // declaró la parada, CON evidencia de vehículo en el fix actual, indica
+        // que la parada terminó sin depender de la cadencia de fixes. Muy por
         // encima del jitter (≤ 50 m aceptados) y del tamaño de una playa de
-        // carga típica.
+        // carga típica. Alejarse caminando no cuenta (decisión de producto).
         private const val AUTO_RESUME_DISTANCE_M = 300f
+        // Evidencia de vehículo, calibrada con recorridos reales a pie y en auto:
+        //  - Velocidad: 4 m/s (≈ 14 km/h) en dos fixes distintos seguidos.
+        //    Caminando aparecen picos aislados de velocidad de hasta ~3 m/s.
+        //  - Desplazamiento: 200 m en la ventana de ~30 s (≈ 24 km/h de
+        //    promedio) y más que la suma de precisiones. Caminando, los saltos
+        //    de GPS llegan a ~150 m en 30 s.
+        private const val VEHICLE_SPEED_MS = 4.0f
+        private const val VEHICLE_WINDOW_DISPLACEMENT_M = 200f
         private const val NOTIFICATION_ID = 1001
         private const val REVOKED_NOTIFICATION_ID = 1002
         private const val CREDENTIAL_WARNING_NOTIFICATION_ID = 1003
@@ -168,7 +182,7 @@ class TrackingService : Service() {
             // es la línea base del reloj de silencio del heartbeat.
             vehicleStoppedSince = 0L; stopEventSent = false; wasDeclared = false; movingSince = 0L
             stopAnchor = null; lastMovementPoint = null; lastSaved = null
-            declaredStopAnchor = null; motionWindow.clear()
+            declaredStopAnchor = null; vehicleWindow.clear(); previousFixVehicleSpeed = false; previousFixElapsedNs = 0L
             lastSavedAt = System.currentTimeMillis()
             _sessionDistanceM.value = 0f  // B4: distancia por sesión
             locationManager.startUpdates(config)
@@ -267,7 +281,7 @@ class TrackingService : Service() {
 
         // I5: la velocidad solo cuenta con hasSpeed() — sin esa verificación,
         // un fix sin velocidad lee 0.0 y más de la mitad de los fixes de un
-        // turno real llegan así. Tres señales de movimiento:
+        // turno real llegan así. Cuatro señales de movimiento:
         //  1. velocidad VÁLIDA sobre umbral (inicia y sostiene episodio);
         //  2. salir del radio del ancla de parada (inicia episodio — el
         //     jitter estacionado oscila alrededor del ancla sin salir);
@@ -283,23 +297,37 @@ class TrackingService : Service() {
         val sustainedMovement = lastMovementPoint?.let {
             it.distanceTo(location) >= config.minDisplacementMeters
         } ?: false
-        //  4. desplazamiento en ~30 s (MotionWindow), también solo SOSTIENE:
-        //     a paso lento (a pie, maniobras) cada salto entre fixes de 5 s
-        //     queda bajo el mínimo y la señal 3 sola cortaba el episodio.
-        val windowMoving = motionWindow.addAndCheck(location)
-        val isMoving = fastEnough || leftStopRadius || sustainedMovement ||
-            (lastMovementPoint != null && windowMoving)
+        //  4. desplazamiento de VEHÍCULO en ~30 s (VEHICLE_WINDOW_DISPLACEMENT_M):
+        //     cubre los fixes sin velocidad a velocidad de marcha. Ni la
+        //     caminata ni los saltos de GPS caminando lo alcanzan.
+        val vehicleWindowMoving = vehicleWindow.addAndCheck(location)
+        // Evidencia de VEHÍCULO en este fix: la exige el auto-resume por
+        // distancia. Velocidad válida ≥ VEHICLE_SPEED_MS en DOS fixes seguidos
+        // (un pico aislado de GPS caminando no alcanza), o la ventana de
+        // vehículo. Las señales 1 a 3 no sirven acá: caminando aparecen picos
+        // de velocidad sobre SPEED_THRESHOLD_MS y se sale del radio del ancla.
+        // Fused puede re-entregar el último fix al re-registrar el pedido de
+        // ubicación (cambio de intervalo): un fix repetido no es un segundo fix.
+        val vehicleSpeedNow = location.hasSpeed() && location.speed >= VEHICLE_SPEED_MS
+        val isNewFix = location.elapsedRealtimeNanos != previousFixElapsedNs
+        val vehicleEvidence = (isNewFix && vehicleSpeedNow && previousFixVehicleSpeed) || vehicleWindowMoving
+        if (isNewFix) {
+            previousFixVehicleSpeed = vehicleSpeedNow
+            previousFixElapsedNs = location.elapsedRealtimeNanos
+        }
+        val isMoving = fastEnough || leftStopRadius || sustainedMovement || vehicleWindowMoving
         // La referencia sobrevive a la limpieza del ancla y muere con el episodio.
         lastMovementPoint = if (isMoving) location else null
         val driverState = DriverState.fromValue(userPreferences.driverStateSnapshot())
 
         // Auto-resume por distancia: el ancla es el primer fix con la parada
-        // declarada vigente. Alejarse más de AUTO_RESUME_DISTANCE_M termina la
-        // parada aunque los fixes lleguen espaciados o el movimiento no sea
-        // continuo (a pie, tránsito detenido a ratos).
+        // declarada vigente. Alejarse más de AUTO_RESUME_DISTANCE_M con
+        // evidencia de vehículo termina la parada aunque el movimiento no sea
+        // continuo (tránsito detenido a ratos). Alejarse caminando no la
+        // termina: el vehículo sigue parado.
         if (driverState?.isDeclaredStop == true) {
             val anchor = declaredStopAnchor ?: location.also { declaredStopAnchor = it }
-            if (anchor.distanceTo(location) > AUTO_RESUME_DISTANCE_M) {
+            if (vehicleEvidence && anchor.distanceTo(location) > AUTO_RESUME_DISTANCE_M) {
                 autoResume(id, location, tripId, criterion = "distancia")
                 return
             }
@@ -367,7 +395,7 @@ class TrackingService : Service() {
      * reanudar. Vuelve a en_route. [criterion] queda en Meta para que el
      * operador sepa qué lo disparó: "tiempo" (movimiento continuo durante
      * autoResumeMinutes) o "distancia" (más de AUTO_RESUME_DISTANCE_M del
-     * lugar donde se declaró la parada).
+     * lugar donde se declaró la parada, con evidencia de vehículo en el fix).
      */
     private suspend fun autoResume(id: UserIdentity, location: Location, tripId: String?, criterion: String) {
         userPreferences.setDriverState(DriverState.EN_ROUTE.value)
