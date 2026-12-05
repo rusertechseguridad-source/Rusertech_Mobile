@@ -624,11 +624,15 @@ fun TrackingScreen(
                         }
                     }
                 }
-                if (pendingCount > 0) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
-                        Text("Pendientes", fontSize = 13.sp, color = TextSecondary)
-                        Text("$pendingCount", fontSize = 13.sp, color = WarningAmber)
-                    }
+                // La fila está siempre presente: si apareciera solo con
+                // pendientes, cada envío la mostraría y ocultaría, y el
+                // contenido de abajo (botón Finalizar) saltaría de lugar.
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
+                    Text("Pendientes", fontSize = 13.sp, color = TextSecondary)
+                    Text(
+                        "$pendingCount", fontSize = 13.sp,
+                        color = if (pendingCount > 0) WarningAmber else TextMuted
+                    )
                 }
             }
         }
