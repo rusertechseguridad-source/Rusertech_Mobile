@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import com.rusertech.mobile.BuildConfig
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -516,6 +518,13 @@ fun TrackingScreen(
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                     shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha=0.5f))) {
                     Column(Modifier.padding(14.dp)) {
+                        // ID completo del viaje: es el mismo que figura como
+                        // "Viaje" en los emails de eventos y en el servidor, para
+                        // que conductor y operador hablen del mismo viaje.
+                        Text("ID de viaje", fontSize = 11.sp, color = TextMuted)
+                        Text(trip.tripId, fontSize = 12.sp, color = TextSecondary,
+                            fontFamily = FontFamily.Monospace)
+                        Spacer(Modifier.height(8.dp))
                         Text("Origen: ${trip.origin}", fontSize = 13.sp, color = TextPrimary)
                         Spacer(Modifier.height(4.dp))
                         Text("Destino: ${trip.destination}", fontSize = 13.sp, color = TextPrimary)
@@ -727,6 +736,14 @@ fun TrackingScreen(
                 color = if (accessRevoked) TextMuted else if (!isTracking) IconOnGlow else Color.White
             )
         }
+        // Versión instalada al pie: soporte y auditoría identifican el build
+        // sin abrir Ajustes del sistema.
+        Text(
+            "Versión ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            fontSize = 11.sp, color = TextMuted,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
