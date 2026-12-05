@@ -35,25 +35,40 @@ base Supabase del SaaS.
 
 - **Corrección de `1c66d14` APROBADA por el auditor y pusheada** (05/12):
   `6e378f4` fix(service) evidencia de vehículo · `8be64b7` feat(ui) ID de
-  viaje y versión al pie, 1.1.0 (2) · `3acf712` docs del HUB. APK instalado
-  en el Redmi = SHA-256 `6FB4378A…6069` (corresponde a `8be64b7`).
+  viaje y versión al pie, 1.1.0 (2) · `3acf712` docs del HUB · `99d81f9`
+  fix(service) H2. APK instalado en el Redmi = SHA-256 `020FC141…1003`
+  (corresponde a `99d81f9`; sigue siendo 1.1.0 (2): el hash identifica el
+  build).
   Revisión completa en `Rusertech_Auditoria\REVISION_AUDITOR_1c66d14.md`.
   Estado de los hallazgos:
   - H1 ⚠️ el auto-resume por TIEMPO caminando no se simuló: la prueba de
     caminata con la parada declarada dura 5 min o más; si sale un
     `MOB_RESUME` con `criterio: "tiempo"`, avisar antes de seguir.
-  - H2 ⚠️ parada declarada en marcha: el ancla se fija solo en un fix
-    detenido. Diff entregado al auditor; va en un commit aparte después de
-    su revisión.
+  - H2 ✅ parada declarada en marcha: el ancla se fija solo en el primer
+    fix detenido (`99d81f9`, aprobado por el auditor). ACOTA el problema,
+    no lo resuelve (ver limitaciones abajo).
   - H3 ⚠️ parada NO declarada + conductor caminando: propuesta del auditor
     (salir del radio mueve el ancla pero no reinicia el reloj del MOB_STOP).
     La decide Gustavo; no implementar todavía.
   - H4 🟡 limitación conocida (ver abajo).
   - H5 🟡 y H6 🟡: sin acción.
-- **Limitación conocida (H4): el teléfono acompaña al CONDUCTOR, no al
-  camión.** Si deja el camión en la playa y se va en otro vehículo, sale un
-  `MOB_RESUME` con `criterio: "distancia"` aunque el camión siga en el
-  depósito. No tiene solución sin una señal del propio vehículo.
+- **Limitaciones conocidas** (no agregar más lógica: con GPS no se
+  distingue "declaré antes de tiempo" de "me olvidé de reanudar"):
+  - **H4: el teléfono acompaña al CONDUCTOR, no al camión.** Si deja el
+    camión en la playa y se va en otro vehículo, sale un `MOB_RESUME` con
+    `criterio: "distancia"` aunque el camión siga en el depósito. No tiene
+    solución sin una señal del propio vehículo.
+  - **H2: declarar la parada en marcha, antes de llegar.**
+    - Una detención de 20–30 s o más en el camino (un semáforo) arma el
+      ancla ahí: 300 m después sale `MOB_RESUME` por distancia y, al
+      estacionar sin la parada declarada, un `MOB_STOP` a los 5 min.
+    - Más de 3 min de marcha después de declarar reanudan por tiempo. Es lo
+      correcto: el vehículo no está detenido.
+    - Ambos casos fallan del lado seguro: el operador recibe un aviso de
+      más, nunca uno de menos.
+    - Menor: si el conductor declara y se pone a caminar antes del primer
+      fix detenido, el ancla puede quedar donde está él (a metros o decenas
+      de metros del vehículo).
 - **Carpeta `docs/`**: `openapi.yaml` (contrato OpenAPI 3.1 de la Mobile
   API) y `BASE_DE_DATOS.md` (las 12 tablas del flujo mobile y la
   compatibilidad con el HUB). **La fuente de verdad es el repo de la API**;
@@ -137,16 +152,13 @@ base Supabase del SaaS.
 ### Próximo: bloqueantes de salida (Bloque 2 EN PAUSA)
 
 Primero, en este orden:
-1. H2 (ancla en un fix detenido): revisión del auditor, commit y APK.
-2. Campo con el APK que incluya H2:
-   - caminata de 5 min o más con la parada declarada → sin `MOB_RESUME`
-     (H1);
-   - arranque en auto con la parada declarada → `MOB_RESUME` con
-     `criterio: "distancia"`;
-   - declarar la parada en marcha a más de 500 m del lugar → sin
-     `MOB_RESUME` por distancia;
-   - tránsito a 8–10 km/h → `MOB_RESUME` con `criterio: "tiempo"`;
-   - ID de viaje visible con un viaje activo.
+1. Campo T1–T6 con el APK de `99d81f9` (SHA-256 `020FC141…1003`, versión
+   1.1.0 (2)). Planilla y criterios en
+   `Rusertech_Auditoria\PLANILLA_CAMPO_T1_T6.md`. Si T1 da un `MOB_RESUME`
+   con `criterio: "tiempo"`, o T3 reanuda antes de llegar, frenar y avisar
+   al auditor antes de seguir.
+2. Cotejo en la base (solo SELECT) de los `MOB_RESUME` y `MOB_STOP` del
+   viaje, y reporte con la tabla T1–T6.
 3. Doze (B1) y batería (B2) con el build actual: nunca se probaron.
 4. H3 y el watchdog de silencio en la API: los decide Gustavo después de
    las pruebas de salida.
