@@ -81,8 +81,16 @@ class LocationManager @Inject constructor(
         // OS, un vehículo quieto no recibía callbacks y la detección de
         // paradas quedaba ciega. El ritmo lo gobierna el intervalo
         // adaptativo; el filtro de PERSISTENCIA vive en TrackingService.
+        //
+        // SIN batching: maxUpdateDelay = intervalo. Con un valor >= 2× el
+        // intervalo, Fused agrupa los fixes y los entrega de a varios por
+        // callback; acá solo se procesa result.lastLocation, así que el resto
+        // del lote se perdía (medido: ~47 % de los fixes descartados). Además
+        // todo el pipeline (filtro de persistencia, ancla de parada,
+        // adaptInterval, distancia de sesión) asume fixes de a uno y en orden
+        // monotónico, que es lo que garantiza una solicitud sin lotes.
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, currentInterval)
-            .setMaxUpdateDelayMillis(currentInterval * 2)
+            .setMaxUpdateDelayMillis(currentInterval)
             .setWaitForAccurateLocation(false)
             .build()
         fusedClient.requestLocationUpdates(request, callback!!, Looper.getMainLooper())
