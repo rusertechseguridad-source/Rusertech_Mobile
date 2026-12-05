@@ -77,9 +77,21 @@ class MapViewModel @Inject constructor(
     private val _trailEvents = MutableStateFlow<List<EventEntity>>(emptyList())
     val trailEvents = _trailEvents.asStateFlow()
 
+    // Capa "Puntos": cada posición reportada. Apagada por defecto (es una
+    // vista de auditoría, no de navegación).
+    private val _showPoints = MutableStateFlow(false)
+    val showPoints = _showPoints.asStateFlow()
+
     fun toggleTrail() {
         _showTrail.value = !_showTrail.value
         if (_showTrail.value) loadTrail()
+    }
+
+    fun togglePoints() {
+        _showPoints.value = !_showPoints.value
+        // Recarga desde Room: los puntos agregados en vivo son aproximados
+        // (ver updateCurrentLocation); la capa muestra los persistidos.
+        if (_showPoints.value) loadTrail()
     }
 
     /**
@@ -96,7 +108,15 @@ class MapViewModel @Inject constructor(
             val base = trip?.startedAt ?: (System.currentTimeMillis() - 12 * 3_600_000L)
             val since = maxOf(base, cleared)
             _trailPoints.value = locationDao.getTrackSince(since)
-                .map { TrailPoint(GeoPoint(it.latitude, it.longitude), it.timestamp) }
+                .map {
+                    TrailPoint(
+                        point = GeoPoint(it.latitude, it.longitude),
+                        timestamp = it.timestamp,
+                        speedKmh = it.speed * 3.6f,
+                        accuracyM = it.accuracy,
+                        isHeartbeat = it.isHeartbeat
+                    )
+                }
             _trailEvents.value = eventDao.getEventsSince(since)
         }
     }
@@ -128,7 +148,12 @@ class MapViewModel @Inject constructor(
         // (los puntos nuevos aún no están consultados de Room).
         val last = _trailPoints.value.lastOrNull()
         if (last == null || last.point.distanceToAsDouble(point) >= 10.0) {
-            _trailPoints.value = _trailPoints.value + TrailPoint(point, System.currentTimeMillis())
+            _trailPoints.value = _trailPoints.value + TrailPoint(
+                point = point,
+                timestamp = System.currentTimeMillis(),
+                speedKmh = if (loc.hasSpeed()) loc.speed * 3.6f else null,
+                accuracyM = if (loc.hasAccuracy()) loc.accuracy else null
+            )
         }
         if (_destination.value != null && _routePoints.value.isEmpty()) {
             calculateRoute()
@@ -184,8 +209,17 @@ class MapViewModel @Inject constructor(
         }
     }
 
-    /** Punto del rastro con su instante: el mapa muestra fecha/hora por tramo. */
-    data class TrailPoint(val point: GeoPoint, val timestamp: Long)
+    /**
+     * Punto del rastro con su instante y, si se conocen, velocidad y
+     * precisión: el mapa los muestra al tocar un punto de la capa "Puntos".
+     */
+    data class TrailPoint(
+        val point: GeoPoint,
+        val timestamp: Long,
+        val speedKmh: Float? = null,
+        val accuracyM: Float? = null,
+        val isHeartbeat: Boolean = false
+    )
 
     private fun decodePolyline(encoded: String): List<GeoPoint> {
         val poly = ArrayList<GeoPoint>()

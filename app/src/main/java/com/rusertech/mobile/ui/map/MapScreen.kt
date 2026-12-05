@@ -57,13 +57,8 @@ private const val TRAIL_ARROW_SPACING_M = 150.0
 // posición real.
 private const val MIN_ZOOM_FOR_ACCURACY_CIRCLE = 13.0
 
-// Suavizado del trazo: subdivisiones por tramo, y largo máximo de tramo a
-// suavizar (más largo = hueco de señal: se dibuja recto, no se inventa curva).
-private const val TRAIL_SMOOTH_SAMPLES = 4
-private const val TRAIL_SMOOTH_MAX_SEGMENT_M = 200.0
-// Techo de puntos para suavizar: por encima, el trazo se dibuja crudo (la
-// multiplicación de vértices degradaría el render del mapa).
-private const val TRAIL_SMOOTH_MAX_POINTS = 3000
+// Techo de marcadores de la capa "Puntos" (rendimiento de osmdroid).
+private const val MAX_REPORT_POINTS = 1500
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +72,8 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
     val showTrail by viewModel.showTrail.collectAsStateWithLifecycle()
     val trailPoints by viewModel.trailPoints.collectAsStateWithLifecycle()
     val trailEvents by viewModel.trailEvents.collectAsStateWithLifecycle()
+    // Capa opcional con cada posición reportada (cruda) del recorrido.
+    val showPoints by viewModel.showPoints.collectAsStateWithLifecycle()
     // Error de búsqueda/ruta visible para el conductor (nunca catch mudo).
     val mapError by viewModel.mapError.collectAsStateWithLifecycle()
 
@@ -198,6 +195,10 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                         // compartido por todos los marcadores del mapa en vez
                         // del bubble blanco por defecto de osmdroid.
                         val popup = BasicInfoWindow(R.layout.map_event_popup, map)
+                        // Posición de la capa "Puntos" en la pila de overlays:
+                        // encima de la línea del trazo, debajo de flechas y
+                        // marcadores (se fija al agregar el trazo).
+                        var pointsLayerIndex = map.overlays.size
 
                         // B3: rastro del recorrido desde Room + marcadores de
                         // estado/evento con la semántica de color de B1.
@@ -209,11 +210,12 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                             // El TRAZO usa la geometría suavizada (solo
                             // presentación); flechas y marcadores usan los
                             // puntos CRUDOS: el recorrido es evidencia.
-                            trail.setPoints(smoothTrail(trailPoints.map { it.point }))
+                            trail.setPoints(TrailGeometry.smooth(trailPoints.map { it.point }))
                             trail.outlinePaint.color = DeepSpaceTop.toArgb()
                             trail.outlinePaint.strokeWidth = 8f
                             trail.infoWindow = null
                             map.overlays.add(trail)
+                            pointsLayerIndex = map.overlays.size
 
                             // Flechas de sentido de circulación, espaciadas por
                             // distancia recorrida. Al tocarlas muestran la
@@ -268,6 +270,33 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                             last.subDescription = "El punto más reciente del recorrido"
                             last.infoWindow = popup
                             map.overlays.add(last)
+                        }
+                        // Capa "Puntos": cada posición reportada, CRUDA, con
+                        // su hora, velocidad y precisión al tocarla. Se inserta
+                        // encima de la línea y debajo de flechas, eventos e
+                        // inicio/última posición. Con recorridos muy largos se
+                        // muestra uno de cada N para no degradar el mapa (el
+                        // trazo sigue completo).
+                        if (showPoints && trailPoints.isNotEmpty()) {
+                            val dotIcon = android.graphics.drawable.BitmapDrawable(
+                                map.context.resources, reportPointBitmap()
+                            )
+                            val step = (trailPoints.size / MAX_REPORT_POINTS) + 1
+                            trailPoints.forEachIndexed { i, tp ->
+                                if (i % step != 0) return@forEachIndexed
+                                val m = Marker(map)
+                                m.position = tp.point
+                                m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                                m.icon = dotIcon
+                                m.title = if (tp.isHeartbeat) "Señal de presencia" else "Posición reportada"
+                                m.snippet = formatEventTime(tp.timestamp)
+                                m.subDescription = listOfNotNull(
+                                    tp.speedKmh?.let { "${it.toInt()} km/h" },
+                                    tp.accuracyM?.let { "precisión ${it.toInt()} m" }
+                                ).joinToString(" · ").ifBlank { null }
+                                m.infoWindow = popup
+                                map.overlays.add(pointsLayerIndex++, m)
+                            }
                         }
                         if (showTrail) {
                             trailEvents.forEach { ev ->
@@ -392,7 +421,7 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                 Spacer(Modifier.height(6.dp))
             }
 
-            // B3: switch para mostrar/ocultar el rastro del recorrido.
+            // B3: switches de capas: rastro del recorrido y puntos reportados.
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.End,
@@ -406,15 +435,24 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                         Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val switchColors = SwitchDefaults.colors(
+                            checkedThumbColor = TechGlowCyan,
+                            checkedTrackColor = TechGlowCyan.copy(alpha = 0.4f)
+                        )
                         Text("Rastro", fontSize = 12.sp, color = TextSecondary)
                         Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = showTrail,
                             onCheckedChange = { viewModel.toggleTrail() },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = TechGlowCyan,
-                                checkedTrackColor = TechGlowCyan.copy(alpha = 0.4f)
-                            )
+                            colors = switchColors
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Text("Puntos", fontSize = 12.sp, color = TextSecondary)
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = showPoints,
+                            onCheckedChange = { viewModel.togglePoints() },
+                            colors = switchColors
                         )
                     }
                 }
@@ -463,6 +501,22 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
 }
 
 /** B3: punto coloreado para marcar eventos/estados sobre el rastro. */
+/** Punto reportado: chico, blanco con borde del trazo, para no competir con los eventos. */
+private fun reportPointBitmap(): android.graphics.Bitmap {
+    val bmp = android.graphics.Bitmap.createBitmap(18, 18, android.graphics.Bitmap.Config.ARGB_8888)
+    android.graphics.Canvas(bmp).apply {
+        drawCircle(9f, 9f, 6f, android.graphics.Paint().apply {
+            color = android.graphics.Color.WHITE; isAntiAlias = true
+            style = android.graphics.Paint.Style.FILL
+        })
+        drawCircle(9f, 9f, 6f, android.graphics.Paint().apply {
+            color = DeepSpaceTop.toArgb(); isAntiAlias = true
+            style = android.graphics.Paint.Style.STROKE; strokeWidth = 2.5f
+        })
+    }
+    return bmp
+}
+
 private fun eventDotBitmap(colorInt: Int): android.graphics.Bitmap {
     val bmp = android.graphics.Bitmap.createBitmap(28, 28, android.graphics.Bitmap.Config.ARGB_8888)
     android.graphics.Canvas(bmp).apply {
@@ -544,51 +598,3 @@ private fun formatEventTime(timestamp: Long): String =
         .atZone(java.time.ZoneId.systemDefault())
         .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy · HH:mm"))
 
-/**
- * Suavizado Catmull-Rom del trazo — SOLO presentación, nunca dato. En un
- * producto de custodia el recorrido es evidencia: los puntos crudos no se
- * alteran (la curva PASA por todos ellos — t=1 devuelve exactamente el nodo
- * siguiente), las flechas y los marcadores usan las posiciones crudas, y a
- * Room/servidor no llega nada de esto. Sin map matching contra calles.
- *
- * Tramos más largos que TRAIL_SMOOTH_MAX_SEGMENT_M (huecos de señal) se
- * dibujan rectos: inventar una curva ahí sería inventar recorrido. Por
- * encima de TRAIL_SMOOTH_MAX_POINTS se dibuja crudo (rendimiento).
- */
-private fun smoothTrail(points: List<GeoPoint>): List<GeoPoint> {
-    if (points.size < 3 || points.size > TRAIL_SMOOTH_MAX_POINTS) return points
-    val out = ArrayList<GeoPoint>(points.size * TRAIL_SMOOTH_SAMPLES + 1)
-    out.add(points.first())
-    for (i in 0 until points.size - 1) {
-        val p1 = points[i]
-        val p2 = points[i + 1]
-        if (p1.distanceToAsDouble(p2) > TRAIL_SMOOTH_MAX_SEGMENT_M) {
-            out.add(p2)
-            continue
-        }
-        // Extremos duplicados en los bordes de la lista (spline local).
-        val p0 = points.getOrElse(i - 1) { p1 }
-        val p3 = points.getOrElse(i + 2) { p2 }
-        for (s in 1..TRAIL_SMOOTH_SAMPLES) {
-            val t = s.toDouble() / TRAIL_SMOOTH_SAMPLES
-            out.add(
-                GeoPoint(
-                    catmullRom(p0.latitude, p1.latitude, p2.latitude, p3.latitude, t),
-                    catmullRom(p0.longitude, p1.longitude, p2.longitude, p3.longitude, t)
-                )
-            )
-        }
-    }
-    return out
-}
-
-/** Interpolación Catmull-Rom clásica (tensión 0.5) en una dimensión. */
-private fun catmullRom(v0: Double, v1: Double, v2: Double, v3: Double, t: Double): Double {
-    val t2 = t * t
-    val t3 = t2 * t
-    return 0.5 * (
-        (2 * v1) + (-v0 + v2) * t +
-            (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 +
-            (-v0 + 3 * v1 - 3 * v2 + v3) * t3
-        )
-}
