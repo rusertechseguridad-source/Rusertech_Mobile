@@ -320,14 +320,18 @@ class TrackingService : Service() {
         lastMovementPoint = if (isMoving) location else null
         val driverState = DriverState.fromValue(userPreferences.driverStateSnapshot())
 
-        // Auto-resume por distancia: el ancla es el primer fix con la parada
-        // declarada vigente. Alejarse más de AUTO_RESUME_DISTANCE_M con
-        // evidencia de vehículo termina la parada aunque el movimiento no sea
-        // continuo (tránsito detenido a ratos). Alejarse caminando no la
-        // termina: el vehículo sigue parado.
+        // Auto-resume por distancia: el ancla es el primer fix DETENIDO con la
+        // parada declarada vigente. Declarar en marcha (antes de llegar al
+        // lugar) no arma el auto-resume por distancia hasta que el vehículo
+        // se detiene; quien declara y nunca frena sale por el criterio de
+        // tiempo. Alejarse más de AUTO_RESUME_DISTANCE_M con evidencia de
+        // vehículo termina la parada aunque el movimiento no sea continuo
+        // (tránsito detenido a ratos). Alejarse caminando no la termina: el
+        // vehículo sigue parado.
         if (driverState?.isDeclaredStop == true) {
-            val anchor = declaredStopAnchor ?: location.also { declaredStopAnchor = it }
-            if (vehicleEvidence && anchor.distanceTo(location) > AUTO_RESUME_DISTANCE_M) {
+            val anchor = declaredStopAnchor
+                ?: if (!isMoving) location.also { declaredStopAnchor = it } else null
+            if (anchor != null && vehicleEvidence && anchor.distanceTo(location) > AUTO_RESUME_DISTANCE_M) {
                 autoResume(id, location, tripId, criterion = "distancia")
                 return
             }
