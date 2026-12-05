@@ -8,6 +8,7 @@ import android.os.VibratorManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rusertech.mobile.data.local.db.EventEntity
+import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.repository.EventRepository
 import com.rusertech.mobile.data.repository.UserRepository
 import com.rusertech.mobile.domain.model.EventType
@@ -26,6 +27,7 @@ import javax.inject.Inject
 class EventsViewModel @Inject constructor(
     private val eventRepository: EventRepository,
     private val userRepository: UserRepository,
+    private val userPreferences: UserPreferences,
     private val networkUtil: NetworkUtil,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
@@ -49,10 +51,18 @@ class EventsViewModel @Inject constructor(
             // metadata — el diccionario MOB_ no crece.
             val location = TrackingService.lastLocation.value
             eventRepository.createEvent(type, identity, location?.latitude, location?.longitude,
-                metadata = metadata)
+                metadata = metadata, tripId = currentTripId())
             _feedback.value = type.displayName; delay(3000); _feedback.value = null
         }
     }
+
+    /**
+     * Viaje activo en el momento de crear el evento (null en Tracking Libre).
+     * Se lee de DataStore en cada disparo, sin cachear: el viaje puede
+     * crearse o cerrarse mientras esta pantalla sigue viva.
+     */
+    private suspend fun currentTripId(): String? =
+        userPreferences.activeTrip.firstOrNull()?.tripId
 
     fun fireSOS() {
         triggerVibration()
@@ -61,7 +71,8 @@ class EventsViewModel @Inject constructor(
             val location = TrackingService.lastLocation.value
             eventRepository.createEvent(EventType.SOS, identity, location?.latitude, location?.longitude,
                 metadata = mapOf("battery" to BatteryUtil.getLevel(context).toString(),
-                    "network" to if (isOnline.value) "online" else "offline"))
+                    "network" to if (isOnline.value) "online" else "offline"),
+                tripId = currentTripId())
             _feedback.value = "SOS enviado"; delay(3000); _feedback.value = null
         }
     }

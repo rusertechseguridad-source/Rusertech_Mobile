@@ -52,6 +52,15 @@ class EventRepository @Inject constructor(
     @Volatile
     private var hasAwaitingFix: Boolean? = null
 
+    /**
+     * Persiste un evento MOB_ y lo despacha.
+     *
+     * [tripId] no tiene valor por defecto a propósito: cada llamada declara
+     * explícitamente a qué viaje pertenece el evento (null solo en Tracking
+     * Libre). Con un default, omitirlo compilaba sin aviso y el evento salía
+     * sin TripId aunque hubiera un viaje activo, por lo que no llegaba a
+     * trip_events.
+     */
     suspend fun createEvent(
         type: EventType,
         identity: UserIdentity,
@@ -59,7 +68,7 @@ class EventRepository @Inject constructor(
         longitude: Double?,
         notes: String = "",
         metadata: Map<String, String> = emptyMap(),
-        tripId: String? = null
+        tripId: String?
     ): Long {
         // 0,0 exacto se trata como "sin fix": es el valor centinela que
         // producía el bug y no es una posición real de ningún vehículo de la
