@@ -283,8 +283,16 @@ class TrackingService : Service() {
             // (stopped_*) no hay anomalía — el MOB_STOP automático se calla.
             // MOB_STOP queda reservado para la parada NO declarada más larga
             // que el umbral configurado: esa es la señal de seguridad.
+            //
+            // Regla: MOB_STOP = "stopThresholdMinutes detenido SIN declarar".
+            // Mientras la parada está declarada el reloj no avanza (se
+            // reinicia en cada fix); al reanudar sin moverse, el MOB_STOP sale
+            // recién stopThresholdMinutes después de la reanudación. El ancla
+            // de parada no se toca: sigue marcando dónde empezó el episodio.
             val declared = driverState?.isDeclaredStop == true
-            if (!declared && !stopEventSent && now - vehicleStoppedSince > config.stopThresholdMs) {
+            if (declared) {
+                vehicleStoppedSince = now
+            } else if (!stopEventSent && now - vehicleStoppedSince > config.stopThresholdMs) {
                 eventRepository.createEvent(EventType.VEHICLE_STOP, id, location.latitude, location.longitude,
                     metadata = mapOf("stop_duration_seconds" to ((now - vehicleStoppedSince) / 1000).toString()), tripId = tripId)
                 stopEventSent = true  // un solo MOB_STOP por episodio de parada
