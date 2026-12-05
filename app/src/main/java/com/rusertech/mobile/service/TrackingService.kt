@@ -60,6 +60,9 @@ class TrackingService : Service() {
     // Detección de paradas (FIX-10): una parada = un episodio.
     private var vehicleStoppedSince = 0L
     private var stopEventSent = false
+    // true si el último fix de la parada en curso la encontró declarada: el
+    // primer fix sin declaración reinicia el reloj del MOB_STOP.
+    private var wasDeclared = false
     // Auto-resume (FIX-10): movimiento continuo con parada declarada.
     private var movingSince = 0L
     // I5: ancla del episodio de parada. Movimiento = velocidad ≥ umbral O
@@ -151,7 +154,7 @@ class TrackingService : Service() {
             // Estado limpio de detección por arranque (el objeto Service puede
             // reutilizarse entre start/stop). lastSavedAt arranca en "ahora":
             // es la línea base del reloj de silencio del heartbeat.
-            vehicleStoppedSince = 0L; stopEventSent = false; movingSince = 0L
+            vehicleStoppedSince = 0L; stopEventSent = false; wasDeclared = false; movingSince = 0L
             stopAnchor = null; lastMovementPoint = null; lastSaved = null
             lastSavedAt = System.currentTimeMillis()
             _sessionDistanceM.value = 0f  // B4: distancia por sesión
@@ -286,11 +289,21 @@ class TrackingService : Service() {
             //
             // Regla: MOB_STOP = "stopThresholdMinutes detenido SIN declarar".
             // Mientras la parada está declarada el reloj no avanza (se
-            // reinicia en cada fix); al reanudar sin moverse, el MOB_STOP sale
-            // recién stopThresholdMinutes después de la reanudación. El ancla
-            // de parada no se toca: sigue marcando dónde empezó el episodio.
+            // reinicia en cada fix). Al reanudar sin moverse, el reloj vuelve
+            // a cero en el PRIMER fix sin declaración, así el MOB_STOP sale
+            // recién stopThresholdMinutes después de ese fix, hayan llegado
+            // fixes durante la parada o no. Escenario: parada declarada en un
+            // galpón techado o una playa de carga sin GPS; sin este reinicio,
+            // el primer fix tras reanudar encontraba el reloj en el último fix
+            // anterior a la parada y disparaba un MOB_STOP inmediato y falso.
+            // El ancla de parada no se toca: sigue marcando dónde empezó el
+            // episodio.
             val declared = driverState?.isDeclaredStop == true
             if (declared) {
+                wasDeclared = true
+                vehicleStoppedSince = now
+            } else if (wasDeclared) {
+                wasDeclared = false
                 vehicleStoppedSince = now
             } else if (!stopEventSent && now - vehicleStoppedSince > config.stopThresholdMs) {
                 eventRepository.createEvent(EventType.VEHICLE_STOP, id, location.latitude, location.longitude,
