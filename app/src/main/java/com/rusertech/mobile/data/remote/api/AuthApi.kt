@@ -16,7 +16,7 @@ data class LoginRequest(
  * Configuración operativa por tenant, opcional en la respuesta de login.
  * Todos los campos son opcionales: cualquier ausencia (campo, objeto entero,
  * backend sin la feature) se resuelve con los defaults locales de
- * OperationalConfig. Contrato completo: CONTRATO_CONFIG_OPERATIVA.md.
+ * OperationalConfig. Contrato completo y rangos: docs/openapi.yaml (OperationalConfig).
  */
 @Serializable
 data class OperationalConfigDto(

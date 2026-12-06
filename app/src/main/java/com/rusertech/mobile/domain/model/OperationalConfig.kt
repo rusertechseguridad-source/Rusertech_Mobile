@@ -8,7 +8,7 @@ package com.rusertech.mobile.domain.model
  * parcial—, la app opera con estos defaults sin ningún error. La ausencia de
  * configuración remota es un estado normal, no una falla.
  *
- * El contrato de intercambio está documentado en CONTRATO_CONFIG_OPERATIVA.md.
+ * El contrato de intercambio está documentado en docs/openapi.yaml (OperationalConfig).
  */
 data class OperationalConfig(
     /** Intervalo del heartbeat de presencia con tracking activo. */

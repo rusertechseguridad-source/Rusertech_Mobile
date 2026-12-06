@@ -1,31 +1,31 @@
 # Rusertech Mobile
 
-**Rusertech Mobile** es una aplicación de tracking GPS de baja fricción diseñada para trabajadores de seguridad y logística en Latinoamérica.
+App Android de seguimiento GPS para conductores de logística y custodia en
+Latinoamérica. El conductor se identifica con DNI, patente y un código de
+activación; no hay usuario ni contraseña.
 
-## Características Principales
+- **Seguimiento en segundo plano** con un servicio en primer plano e
+  intervalo adaptativo (5 s en marcha, 30 s detenido).
+- **Offline-first:** todo se guarda en el teléfono (Room) y se envía cuando
+  hay red.
+- **Eventos:** botón de pánico (SOS), solicitud de contacto, checkpoints,
+  incidentes, paradas declaradas y detección automática de paradas y
+  reanudaciones.
+- **Viajes** con destino, **fotos de carga** y **mapa** del recorrido.
 
-*   **Identificación Simple:** Registro con solo el Documento de Identidad y la Patente del Vehículo (sin correos electrónicos ni contraseñas).
-*   **Tracking en Segundo Plano:** Monitoreo continuo de ubicación utilizando Foreground Services.
-*   **Gestión de Eventos:** Generación de eventos (SOS, Checkpoints, Solicitudes de Contacto, Incidentes) enviada en tiempo real.
-*   **Captura de Fotos (Prueba de Carga):** Posibilidad de capturar y subir fotos de comprobantes de carga/incidentes asociadas con los datos georreferenciados.
-*   **Offline-First:** Persistencia robusta utilizando Room. Todos los eventos generados offline son sincronizados cuando la conectividad se restablece mediante WorkManager.
-*   **Mobile como HUB:** Integración nativa con la plataforma Rusertech Web compartiendo el pipeline de telemetría y eventos.
+## Compilar
 
-## Tecnologías Utilizadas
+Requiere Android Studio (su JDK) y el SDK 36.
 
-*   **Lenguaje:** Kotlin
-*   **UI:** Jetpack Compose (Material 3)
-*   **Arquitectura:** MVVM, Clean Architecture, Offline-first
-*   **Base de datos Local:** Room
-*   **Inyección de Dependencias:** Hilt
-*   **Gestión de Red:** Retrofit2 + OkHttp + Kotlinx Serialization
-*   **Sincronización:** WorkManager
-*   **Ubicación:** FusedLocationProvider (Google Play Services)
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+.\gradlew.bat assembleDebug
+```
 
-## Requisitos de Entorno
-- Android Studio Ladybug (2024.2+)
-- JDK 17
-- SDK Platform 36 (Android 16 Baklava)
+El APK queda en `app\build\outputs\apk\debug\app-debug.apk`. La release
+firmada necesita `keystore.properties` (ver `keystore.properties.example`).
 
-## Referencia de Configuración y Documentación
-Para información detallada del diseño técnico, revisión de checklist de producción y requerimientos de publicación en Google Play Console, referirse al documento: `RUSERTECH_MOBILE_IMPLEMENTATION_v1.1_COMPLETO.md`.
+## Documentación
+
+Ver [`docs/README.md`](docs/README.md). El backend está en el repo
+`Rusertech_Mobile_API`.
