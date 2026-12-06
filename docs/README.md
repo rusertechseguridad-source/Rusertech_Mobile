@@ -13,6 +13,7 @@ cambia un endpoint, se actualiza allá primero y después se copia acá.
 | [`METODOS_APP.md`](METODOS_APP.md) | Cada método que llama la app: entrada, salida y cómo probarlo con curl |
 | [`BASE_DE_DATOS.md`](BASE_DE_DATOS.md) | Las tablas del flujo mobile y la compatibilidad con el HUB |
 | [`TECNOLOGIA.md`](TECNOLOGIA.md) | Stack de la app y de la API |
+| `SERVIDOR_PROPIO.md`, `ESQUEMA_PROPUESTO.md` (solo en `docs/` del repo de la API) | Mudanza a un servidor propio y tablas nuevas propuestas (correo por cliente, mensajes, custodia) |
 
 ## Solo de la app
 

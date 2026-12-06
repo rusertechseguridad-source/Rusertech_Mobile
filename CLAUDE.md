@@ -45,24 +45,31 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
 
 ## Estado (06/12/2026)
 
-- En `origin/main` hasta `f94bd14`. El APK del Redmi es `020FC141…1003`
-  (build `99d81f9`, 1.1.0 (2)), el que aprobó el auditor para el campo T1–T6.
-- Hecho el 06/12, **sin probar en el teléfono**:
-  - Botón SOS en la pantalla principal, a la izquierda del botón principal,
-    1 s presionado (`ui/common/SosHoldButton.kt`, `SosRepository`).
-  - Hora de cada punto = hora del fix GPS (`TrackingService.fixTimestamp`).
-    Toca `service/`: pasa por el auditor externo antes del push.
-- La base Supabase `rudaqsfgjorryuqayqyd` está activa. Gustavo va a pasar a
-  una base en un servidor propio (ver el CLAUDE.md de la API).
+- En `origin/main` hasta `cf73009` (docs). Commits locales **sin push**,
+  esperando al auditor externo (diff y reporte en `Rusertech_Auditoria\`):
+  - `69ef333` botón SOS en la pantalla principal (1 s, rojo vivo);
+  - `cfee5dc` hora de cada punto = hora del fix GPS (`service/`);
+  - `7568c44` el SOS confirma al guardarse ("Guardado · enviando", "En cola
+    · sin GPS"...), banner de ubicación apagada;
+  - H3 (`service/`): caminar no corta una parada; ver `docs/DECISIONES.md`.
+- Probado en el Redmi el 06/12 (APK de debug): SOS con y sin ubicación, viaje
+  completo, hora GPS (31 ms con el teléfono quieto). H3 **no** se probó en
+  campo. El APK del Redmi ya no es el `020FC141` del campo T1–T6.
+- Rumbo decidido: API, base, fotos y correo pasan a un servidor físico propio
+  (sin Vercel ni Supabase). Ver `docs/SERVIDOR_PROPIO.md` del repo de la API;
+  para la app solo cambia `BACKEND_BASE_URL` (HTTPS) y un APK nuevo.
 
 ## Próximo, en orden
 
-1. Campo T1–T6 (planilla en `Rusertech_Auditoria\PLANILLA_CAMPO_T1_T6.md`).
-   Si T1 da un `MOB_RESUME` con `criterio: "tiempo"`, o T3 reanuda antes de
-   llegar, frenar y avisar al auditor.
-2. Cotejo en la base (solo SELECT) de los `MOB_RESUME` y `MOB_STOP` del viaje.
-3. Probar en el Redmi el SOS nuevo y la hora del GPS (después del campo, con
-   un APK nuevo).
+1. Auditor externo sobre los commits locales y H3; después, push.
+2. Campo T1–T6 (planilla en `Rusertech_Auditoria\PLANILLA_CAMPO_T1_T6.md`)
+   con el APK auditado, sumando un caso H3: parada sin declarar, el conductor
+   se aleja caminando más de 50 m → tiene que salir `MOB_STOP` con
+   `phone_distance_m`, `vehicle_lat` y `vehicle_lon` en Meta. Si T1 da un `MOB_RESUME`
+   con `criterio: "tiempo"`, o T3 reanuda antes de llegar, frenar y avisar al
+   auditor.
+3. Cotejo en la base (solo SELECT) de los `MOB_RESUME` y `MOB_STOP` del viaje,
+   y la hora GPS de los puntos con el vehículo en marcha.
 4. Doze (B1) y batería (B2) con el build actual: nunca se probaron.
 5. Reanudar después de reiniciar el teléfono (C1) y release firmada
    (`keystore.properties`) contra producción: nunca verificados.
@@ -70,9 +77,11 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
    ondulaciones y huecos rectos; las flechas marcan el sentido de marcha (si
    apuntan al revés, quitar el signo `-` en `arrow.rotation`, `MapScreen.kt`).
    Resto del protocolo VERIFY en `Rusertech_Auditoria\PROTOCOLO_FASE3.md`.
-7. Decisiones de Gustavo: H3, perfiles conductor/custodia, chat con el
-   operador, plan pago de Supabase (los gratuitos se pausan solos), servidor
-   de correo y base propios.
+7. Esquema v2 (propuesto, sin aplicar; `docs/ESQUEMA_PROPUESTO.md` de la
+   API): perfil camión/custodia por código de activación, mensajes del
+   operador (polling en la sincronización), correo por cliente, hombre
+   muerto. El PIN de coacción vive en el teléfono (sin tabla). Lo aprueba
+   Gustavo antes de tocar la base.
 8. Bloque 2 (custodia) y Bloque 3 (parámetros por conductor, requiere
    backend y esquema nuevo): se ven después. Candidatos del Bloque 2: GPS
    falso, SOS desde la notificación o un tile, alertas de manipulación (GPS
