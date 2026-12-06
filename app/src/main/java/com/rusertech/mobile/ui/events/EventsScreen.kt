@@ -3,7 +3,6 @@ package com.rusertech.mobile.ui.events
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -30,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rusertech.mobile.R
 import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.domain.model.EventType
+import com.rusertech.mobile.ui.common.SosHoldButton
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.eventSubtype
 import java.text.SimpleDateFormat
@@ -95,61 +94,17 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
                     fontSize = 11.sp, color = if (isOnline) SuccessGreen else WarningAmber, fontWeight = FontWeight.W500)
             }
         }
-        // SOS — I8: long-press de 1,5 s con progreso visible. Un botón de
-        // pánico no puede dispararse por un roce en el bolsillo: cada SOS
-        // manda emails reales a operaciones y al cliente. El tap corto no
-        // hace nada; mantener presionado llena la barra y dispara.
-        var sosPressing by remember { mutableStateOf(false) }
-        var sosProgress by remember { mutableStateOf(0f) }
-        LaunchedEffect(sosPressing) {
-            if (sosPressing) {
-                val steps = 20
-                repeat(steps) {                       // B7: 20 × 50 ms = 1 s
-                    kotlinx.coroutines.delay(50)
-                    sosProgress = (it + 1) / steps.toFloat()
-                }
-                viewModel.fireSOS()                   // vibra al disparar
-                sosPressing = false
-                sosProgress = 0f
-            } else {
-                sosProgress = 0f                      // soltó antes: se cancela
-            }
-        }
+        // SOS (I8): mismo componente y mismo disparo que el botón de la
+        // pantalla principal. Mantener presionado 1 s; soltar antes cancela.
+        val sosSent = feedback?.contains("SOS") == true
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(
-                Modifier.weight(1f).height(60.dp).clip(RoundedCornerShape(14.dp))
-                    .background(SOSRed.copy(alpha = 0.55f))
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onPress = {
-                                sosPressing = true
-                                tryAwaitRelease()
-                                sosPressing = false
-                            }
-                        )
-                    }
-            ) {
-                // Relleno progresivo: el conductor VE que está pasando algo.
-                Box(
-                    Modifier.fillMaxWidth(sosProgress).fillMaxHeight()
-                        .background(SOSRed)
-                )
-                Column(
-                    Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        feedback?.takeIf { it.contains("SOS") } ?: stringResource(R.string.events_sos),
-                        fontSize = 16.sp, fontWeight = FontWeight.W500, color = Color.White
-                    )
-                    if (feedback?.contains("SOS") != true) {
-                        Text(
-                            stringResource(R.string.events_sos_hold),
-                            fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-            }
+            SosHoldButton(
+                label = if (sosSent) feedback!! else stringResource(R.string.events_sos),
+                hint = if (sosSent) null else stringResource(R.string.events_sos_hold),
+                onTrigger = { viewModel.fireSOS() },
+                modifier = Modifier.weight(1f).height(60.dp),
+                labelSize = 16.sp
+            )
             // B5: emergencia telefónica — abre el MARCADOR con 911 cargado.
             // ACTION_DIAL muestra el número sin llamar solo: cero permisos,
             // cero problemas con Play (ACTION_CALL exige permiso auditado).

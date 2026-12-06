@@ -1,23 +1,17 @@
 package com.rusertech.mobile.ui.events
 
-import android.content.Context
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.repository.EventRepository
+import com.rusertech.mobile.data.repository.SosRepository
 import com.rusertech.mobile.data.repository.UserRepository
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.service.TrackingService
-import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -29,7 +23,7 @@ class EventsViewModel @Inject constructor(
     private val userRepository: UserRepository,
     private val userPreferences: UserPreferences,
     private val networkUtil: NetworkUtil,
-    @ApplicationContext private val context: Context
+    private val sosRepository: SosRepository
 ) : ViewModel() {
     val userIdentity: StateFlow<UserIdentity?> = userRepository.userIdentity
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -65,32 +59,9 @@ class EventsViewModel @Inject constructor(
         userPreferences.activeTrip.firstOrNull()?.tripId
 
     fun fireSOS() {
-        triggerVibration()
         viewModelScope.launch {
-            val identity = userRepository.userIdentity.firstOrNull() ?: return@launch
-            val location = TrackingService.lastLocation.value
-            eventRepository.createEvent(EventType.SOS, identity, location?.latitude, location?.longitude,
-                metadata = mapOf("battery" to BatteryUtil.getLevel(context).toString(),
-                    "network" to if (isOnline.value) "online" else "offline"),
-                tripId = currentTripId())
+            if (!sosRepository.fire(silent = false)) return@launch
             _feedback.value = "SOS enviado"; delay(3000); _feedback.value = null
-        }
-    }
-
-    private fun triggerVibration() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager)
-                    .defaultVibrator.vibrate(VibrationEffect.createOneShot(300, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                (context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-                    .vibrate(VibrationEffect.createOneShot(300, VibrationEffect.DEFAULT_AMPLITUDE))
-            }
-        } catch (e: Exception) {
-            // Vibración fallida no afecta al SOS (que ya se disparó) — pero
-            // se deja rastro (item 3: cero catch ciegos en el proyecto).
-            android.util.Log.w("EventsViewModel", "Vibración de SOS falló", e)
         }
     }
 }

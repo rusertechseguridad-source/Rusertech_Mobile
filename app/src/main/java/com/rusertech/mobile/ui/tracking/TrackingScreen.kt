@@ -36,6 +36,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rusertech.mobile.R
 import com.rusertech.mobile.domain.model.DriverState
+import com.rusertech.mobile.ui.common.SosHoldButton
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.BatteryUtil
 
@@ -52,6 +53,7 @@ fun TrackingScreen(
 ) {
     val identity by viewModel.userIdentity.collectAsStateWithLifecycle()
     val isTracking by viewModel.isTracking.collectAsStateWithLifecycle()
+    val sosSent by viewModel.sosSent.collectAsStateWithLifecycle()
     val trackingIntended by viewModel.trackingIntended.collectAsStateWithLifecycle()
     val lastLocation by viewModel.lastLocation.collectAsStateWithLifecycle()
     val currentAddress by viewModel.currentAddress.collectAsStateWithLifecycle()
@@ -699,42 +701,57 @@ fun TrackingScreen(
         //     tocar el viaje. Para finalizar en este estado: reanudar y
         //     después finalizar (decisión del fix: nunca finalizar a ciegas).
         //   sin viaje                 → Tracking Libre como siempre
-        Box(modifier = Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(14.dp))
-            .background(
-                when {
-                    accessRevoked -> androidx.compose.ui.graphics.SolidColor(SurfaceCard)
-                    !isTracking -> techGlowGradient()
-                    else -> androidx.compose.ui.graphics.SolidColor(SOSRed)
-                }
+        // A la izquierda, el botón de pánico: siempre visible, en la zona fija
+        // y al alcance del pulgar. Con el botón principal en modo "terminar"
+        // (Finalizar / Detener), este va delineado en rojo y no relleno, para
+        // que no se confunda con el SOS.
+        Row(Modifier.fillMaxWidth().height(60.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SosHoldButton(
+                label = if (sosSent) stringResource(R.string.sos_sent_short) else stringResource(R.string.sos_short),
+                hint = if (sosSent) null else stringResource(R.string.sos_hold_short),
+                onTrigger = { viewModel.fireSos() },
+                modifier = Modifier.width(116.dp).fillMaxHeight()
             )
-            .clickable(enabled = !accessRevoked) {
-                when {
-                    activeTrip != null && isTracking -> showEndTripDialog = true
-                    activeTrip != null -> {
-                        // Reanudar sin tocar el viaje
-                        if (com.rusertech.mobile.ui.common.PermissionHandler.hasFineLocation(context)) {
-                            viewModel.startTracking()
-                        } else {
-                            permissionLauncher.launch(startPermissions)
-                        }
+            val endMode = !accessRevoked && isTracking
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(14.dp))
+                .background(
+                    when {
+                        accessRevoked -> androidx.compose.ui.graphics.SolidColor(SurfaceCard)
+                        !isTracking -> techGlowGradient()
+                        else -> androidx.compose.ui.graphics.SolidColor(SOSRed.copy(alpha = 0.12f))
                     }
-                    // Detener el Tracking Libre cierra la sesión: se confirma.
-                    isTracking -> showEndFreeDialog = true
-                    else -> permissionLauncher.launch(startPermissions)
-                }
-            },
-            contentAlignment = Alignment.Center) {
-            Text(
-                when {
-                    accessRevoked -> "Acceso desactivado"
-                    activeTrip != null && isTracking -> "Finalizar Viaje"
-                    activeTrip != null -> "Reanudar seguimiento"
-                    isTracking -> "Detener Seguimiento Libre"
-                    else -> "Iniciar Seguimiento Libre"
+                )
+                .then(if (endMode) Modifier.border(1.5.dp, SOSRed, RoundedCornerShape(14.dp)) else Modifier)
+                .clickable(enabled = !accessRevoked) {
+                    when {
+                        activeTrip != null && isTracking -> showEndTripDialog = true
+                        activeTrip != null -> {
+                            // Reanudar sin tocar el viaje
+                            if (com.rusertech.mobile.ui.common.PermissionHandler.hasFineLocation(context)) {
+                                viewModel.startTracking()
+                            } else {
+                                permissionLauncher.launch(startPermissions)
+                            }
+                        }
+                        // Detener el Tracking Libre cierra la sesión: se confirma.
+                        isTracking -> showEndFreeDialog = true
+                        else -> permissionLauncher.launch(startPermissions)
+                    }
                 },
-                fontSize = 17.sp, fontWeight = FontWeight.W500,
-                color = if (accessRevoked) TextMuted else if (!isTracking) IconOnGlow else Color.White
-            )
+                contentAlignment = Alignment.Center) {
+                Text(
+                    when {
+                        accessRevoked -> "Acceso desactivado"
+                        activeTrip != null && isTracking -> "Finalizar Viaje"
+                        activeTrip != null -> "Reanudar seguimiento"
+                        isTracking -> "Detener Seguimiento Libre"
+                        else -> "Iniciar Seguimiento Libre"
+                    },
+                    fontSize = 15.sp, fontWeight = FontWeight.W600,
+                    textAlign = TextAlign.Center,
+                    color = if (accessRevoked) TextMuted else if (!isTracking) IconOnGlow else SOSRed
+                )
+            }
         }
         // Versión instalada al pie: soporte y auditoría identifican el build
         // sin abrir Ajustes del sistema.

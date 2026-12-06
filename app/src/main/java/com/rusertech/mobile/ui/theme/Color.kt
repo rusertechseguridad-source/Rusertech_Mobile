@@ -18,6 +18,8 @@ val TextMuted = Color(0xFF6B7280)
 
 // Semánticos
 val SOSRed = Color(0xFFEF4444)
+// Rojo pleno del botón de pánico: se distingue de cualquier otro rojo de la UI.
+val SOSVivid = Color(0xFFFF1A1A)
 val WarningAmber = Color(0xFFF59E0B)
 val SuccessGreen = Color(0xFF33E1A1)
 val InfoBlue = Color(0xFF2AB3FF)

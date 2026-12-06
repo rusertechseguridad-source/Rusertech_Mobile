@@ -51,6 +51,10 @@
     <string name="resume_notification_title">Seguimiento pendiente de reanudar</string>
     <string name="resume_notification_text">Tocá para reanudar el seguimiento del vehículo.</string>
     <string name="events_sos_hold">Mantené presionado 1 segundo</string>
+    <string name="sos_short">SOS</string>
+    <string name="sos_hold_short">Mantené 1 s</string>
+    <string name="sos_sent_short">Enviado</string>
+    <string name="sos_a11y">Botón de pánico. Mantener presionado un segundo.</string>
     <string name="attachments_send">Enviar</string>
     <string name="attachments_discard">Descartar</string>
     <string name="attachments_saving">Guardando foto…</string>

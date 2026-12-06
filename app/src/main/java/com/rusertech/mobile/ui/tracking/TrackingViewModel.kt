@@ -10,6 +10,7 @@ import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.MapApi
 import com.rusertech.mobile.data.repository.EventRepository
 import com.rusertech.mobile.data.repository.LocationRepository
+import com.rusertech.mobile.data.repository.SosRepository
 import com.rusertech.mobile.data.repository.TripRepository
 import com.rusertech.mobile.data.repository.UserRepository
 import com.rusertech.mobile.domain.model.DriverState
@@ -37,6 +38,7 @@ class TrackingViewModel @Inject constructor(
     private val prefs: UserPreferences,
     private val networkUtil: NetworkUtil,
     private val mapApi: MapApi,
+    private val sosRepository: SosRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
     val userIdentity = userRepository.userIdentity
@@ -64,6 +66,26 @@ class TrackingViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val pendingCount = locationRepository.getUnsyncedCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    // Confirmación breve en el botón de pánico de la pantalla principal.
+    private val _sosSent = MutableStateFlow(false)
+    val sosSent = _sosSent.asStateFlow()
+
+    /**
+     * Botón de pánico de la pantalla principal. Funciona con o sin viaje y con
+     * el seguimiento detenido: el evento se guarda primero en el teléfono y
+     * sale apenas hay red.
+     *
+     * @param silent sin vibración ni confirmación en pantalla (custodia).
+     */
+    fun fireSos(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!sosRepository.fire(silent) || silent) return@launch
+            _sosSent.value = true
+            kotlinx.coroutines.delay(3_000)
+            _sosSent.value = false
+        }
+    }
 
     fun startTracking() {
         context.startForegroundService(
