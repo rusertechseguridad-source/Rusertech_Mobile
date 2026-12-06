@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rusertech.mobile.R
 import com.rusertech.mobile.domain.model.DriverState
 import com.rusertech.mobile.ui.common.SosHoldButton
+import com.rusertech.mobile.ui.common.sosButtonText
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.BatteryUtil
 
@@ -53,7 +54,8 @@ fun TrackingScreen(
 ) {
     val identity by viewModel.userIdentity.collectAsStateWithLifecycle()
     val isTracking by viewModel.isTracking.collectAsStateWithLifecycle()
-    val sosSent by viewModel.sosSent.collectAsStateWithLifecycle()
+    val sosResult by viewModel.sosResult.collectAsStateWithLifecycle()
+    val locationEnabled by viewModel.locationEnabled.collectAsStateWithLifecycle()
     val trackingIntended by viewModel.trackingIntended.collectAsStateWithLifecycle()
     val lastLocation by viewModel.lastLocation.collectAsStateWithLifecycle()
     val currentAddress by viewModel.currentAddress.collectAsStateWithLifecycle()
@@ -483,6 +485,26 @@ fun TrackingScreen(
                     Text("Tu API Key no es válida. El tracking sigue activo y guardando localmente.", modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp)
                 }
             }
+            // Ubicación del teléfono apagada: no llega ningún fix. Tap → ajustes
+            // de ubicación del sistema.
+            if (!locationEnabled) {
+                Surface(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = SOSRed.copy(alpha = 0.18f)
+                ) {
+                    Text(
+                        stringResource(R.string.location_off_banner),
+                        modifier = Modifier.padding(12.dp), color = SOSRed, fontSize = 13.sp, fontWeight = FontWeight.W600
+                    )
+                }
+            }
             // C1: advertencia SIEMPRE visible mientras falte "Permitir todo el
             // tiempo". Tap → Settings de la app.
             if (!hasBgPermission) {
@@ -608,7 +630,7 @@ fun TrackingScreen(
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, SurfaceBorder)) {
                 Column(Modifier.padding(14.dp)) {
-                    StatusRow("GPS", lastLocation != null, "Precisión ${lastLocation?.accuracy?.toInt() ?: 0}m", "Buscando señal")
+                    StatusRow("GPS", lastLocation != null && locationEnabled, "Precisión ${lastLocation?.accuracy?.toInt() ?: 0}m", if (locationEnabled) "Buscando señal" else stringResource(R.string.location_off_short))
                     StatusRow("Red", isOnline, "Conectado", "Sin conexión")
                     StatusRow("Tracking", isTracking, "Activo", "Detenido")
                     StatusRow("Batería", battery > 20, "$battery%", "$battery% (baja)")
@@ -706,9 +728,12 @@ fun TrackingScreen(
         // (Finalizar / Detener), este va delineado en rojo y no relleno, para
         // que no se confunda con el SOS.
         Row(Modifier.fillMaxWidth().height(60.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val (sosLabel, sosHint) = sosButtonText(
+                sosResult, stringResource(R.string.sos_short), stringResource(R.string.sos_hold_short)
+            )
             SosHoldButton(
-                label = if (sosSent) stringResource(R.string.sos_sent_short) else stringResource(R.string.sos_short),
-                hint = if (sosSent) null else stringResource(R.string.sos_hold_short),
+                label = sosLabel,
+                hint = sosHint,
                 onTrigger = { viewModel.fireSos() },
                 modifier = Modifier.width(116.dp).fillMaxHeight()
             )

@@ -53,7 +53,15 @@
     <string name="events_sos_hold">Mantené presionado 1 segundo</string>
     <string name="sos_short">SOS</string>
     <string name="sos_hold_short">Mantené 1 s</string>
-    <string name="sos_sent_short">Enviado</string>
+    <string name="sos_saved_short">Guardado</string>
+    <string name="sos_sending_hint">enviando</string>
+    <string name="sos_saved_hint">sale con la red</string>
+    <string name="sos_failed_short">Error</string>
+    <string name="sos_failed_hint">reintentá</string>
+    <string name="sos_queued_short">En cola</string>
+    <string name="sos_queued_hint">sin GPS</string>
+    <string name="location_off_short">Ubicación apagada</string>
+    <string name="location_off_banner">La ubicación del teléfono está APAGADA: no se registra el recorrido y un SOS no lleva tu posición actual. Tocá para activarla.</string>
     <string name="sos_a11y">Botón de pánico. Mantener presionado un segundo.</string>
     <string name="attachments_send">Enviar</string>
     <string name="attachments_discard">Descartar</string>

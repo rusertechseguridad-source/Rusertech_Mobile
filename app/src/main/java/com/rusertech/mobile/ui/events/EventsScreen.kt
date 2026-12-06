@@ -29,6 +29,7 @@ import com.rusertech.mobile.R
 import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.ui.common.SosHoldButton
+import com.rusertech.mobile.ui.common.sosButtonText
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.eventSubtype
 import java.text.SimpleDateFormat
@@ -39,6 +40,7 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val recentEvents by viewModel.recentEvents.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
+    val sosResult by viewModel.sosResult.collectAsStateWithLifecycle()
     val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     // B6: evento pendiente de detalle (incidente/checkpoint) antes de disparar.
@@ -96,11 +98,13 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
         }
         // SOS (I8): mismo componente y mismo disparo que el botón de la
         // pantalla principal. Mantener presionado 1 s; soltar antes cancela.
-        val sosSent = feedback?.contains("SOS") == true
+        val (sosLabel, sosHint) = sosButtonText(
+            sosResult, stringResource(R.string.events_sos), stringResource(R.string.events_sos_hold)
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SosHoldButton(
-                label = if (sosSent) feedback!! else stringResource(R.string.events_sos),
-                hint = if (sosSent) null else stringResource(R.string.events_sos_hold),
+                label = sosLabel,
+                hint = sosHint,
                 onTrigger = { viewModel.fireSOS() },
                 modifier = Modifier.weight(1f).height(60.dp),
                 labelSize = 16.sp
@@ -140,7 +144,7 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
                 pendingMetaEvent = EventType.INCIDENT }    // B6: propio/tercero
         }
         // Feedback
-        AnimatedVisibility(feedback != null && !feedback!!.contains("SOS"), enter = fadeIn() + slideInVertically(), exit = fadeOut()) {
+        AnimatedVisibility(feedback != null, enter = fadeIn() + slideInVertically(), exit = fadeOut()) {
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = SuccessGreen.copy(alpha = 0.15f)) {
                 Text(feedback ?: "", Modifier.fillMaxWidth().padding(12.dp), SuccessGreen, 14.sp, textAlign = TextAlign.Center)
             }

@@ -10,8 +10,10 @@ import com.rusertech.mobile.data.repository.UserRepository
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.service.TrackingService
+import com.rusertech.mobile.ui.common.sosFeedbackMs
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -58,10 +60,21 @@ class EventsViewModel @Inject constructor(
     private suspend fun currentTripId(): String? =
         userPreferences.activeTrip.firstOrNull()?.tripId
 
+    // Confirmación del último SOS; la pantalla arma el texto con strings.xml.
+    private val _sosResult = MutableStateFlow<SosRepository.Result?>(null)
+    val sosResult: StateFlow<SosRepository.Result?> = _sosResult.asStateFlow()
+    private var sosFeedbackJob: Job? = null
+
     fun fireSOS() {
         viewModelScope.launch {
-            if (!sosRepository.fire(silent = false)) return@launch
-            _feedback.value = "SOS enviado"; delay(3000); _feedback.value = null
+            val result = sosRepository.fire(silent = false)
+            if (result == SosRepository.Result.NO_IDENTITY) return@launch
+            sosFeedbackJob?.cancel()
+            sosFeedbackJob = viewModelScope.launch {
+                _sosResult.value = result
+                delay(sosFeedbackMs(result))
+                _sosResult.value = null
+            }
         }
     }
 }

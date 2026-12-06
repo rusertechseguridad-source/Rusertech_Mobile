@@ -29,11 +29,35 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rusertech.mobile.R
+import com.rusertech.mobile.data.repository.SosRepository
 import com.rusertech.mobile.ui.theme.SOSVivid
 import kotlinx.coroutines.delay
 
 /** Tiempo que hay que mantener presionado el botón de pánico para dispararlo. */
 const val SOS_HOLD_MS = 1_000L
+
+/**
+ * Texto principal y secundario del botón de pánico según el resultado del
+ * último disparo. Con [result] null muestra el texto de reposo de cada
+ * pantalla ([idleLabel] / [idleHint]).
+ */
+@Composable
+fun sosButtonText(result: SosRepository.Result?, idleLabel: String, idleHint: String): Pair<String, String?> =
+    when (result) {
+        SosRepository.Result.SAVED ->
+            stringResource(R.string.sos_saved_short) to stringResource(R.string.sos_sending_hint)
+        SosRepository.Result.SAVED_OFFLINE ->
+            stringResource(R.string.sos_saved_short) to stringResource(R.string.sos_saved_hint)
+        SosRepository.Result.QUEUED_NO_POSITION ->
+            stringResource(R.string.sos_queued_short) to stringResource(R.string.sos_queued_hint)
+        SosRepository.Result.FAILED ->
+            stringResource(R.string.sos_failed_short) to stringResource(R.string.sos_failed_hint)
+        SosRepository.Result.NO_IDENTITY, null -> idleLabel to idleHint
+    }
+
+/** Cuánto queda visible la confirmación: lo que no salió todavía, más tiempo. */
+fun sosFeedbackMs(result: SosRepository.Result): Long =
+    if (result == SosRepository.Result.SAVED) 3_000L else 8_000L
 
 /**
  * Botón de pánico de mantener presionado (I8). Un toque corto no hace nada:
@@ -73,7 +97,7 @@ fun SosHoldButton(
     Box(
         modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(SOSVivid.copy(alpha = 0.6f))
+            .background(SOSVivid)
             .semantics { contentDescription = a11yLabel }
             .pointerInput(Unit) {
                 detectTapGestures(
@@ -85,8 +109,9 @@ fun SosHoldButton(
                 )
             }
     ) {
-        // Relleno progresivo: el conductor ve que el disparo está en curso.
-        Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(SOSVivid))
+        // Relleno progresivo claro sobre el rojo pleno: el conductor ve que el
+        // disparo está en curso.
+        Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color.White.copy(alpha = 0.35f)))
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, fontSize = labelSize, fontWeight = FontWeight.Bold, color = Color.White)
             if (hint != null) {

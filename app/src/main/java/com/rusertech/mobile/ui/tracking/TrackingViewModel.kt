@@ -18,7 +18,10 @@ import com.rusertech.mobile.service.TrackingService
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.rusertech.mobile.ui.common.sosFeedbackMs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,9 +70,23 @@ class TrackingViewModel @Inject constructor(
     val pendingCount = locationRepository.getUnsyncedCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    // Ubicación del sistema activada o no. Se revisa cada 5 s mientras la
+    // pantalla está visible: con la ubicación apagada no llega ningún fix y
+    // el conductor tiene que saberlo, no ver solo "Buscando señal".
+    val locationEnabled = kotlinx.coroutines.flow.flow {
+        val lm = context.getSystemService(android.location.LocationManager::class.java)
+        while (true) {
+            emit(lm == null || androidx.core.location.LocationManagerCompat.isLocationEnabled(lm))
+            delay(5_000)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     // Confirmación breve en el botón de pánico de la pantalla principal.
-    private val _sosSent = MutableStateFlow(false)
-    val sosSent = _sosSent.asStateFlow()
+    private val _sosResult = MutableStateFlow<SosRepository.Result?>(null)
+    val sosResult = _sosResult.asStateFlow()
+    // Un segundo SOS reemplaza la confirmación del primero sin que el
+    // temporizador viejo la borre antes de tiempo.
+    private var sosFeedbackJob: Job? = null
 
     /**
      * Botón de pánico de la pantalla principal. Funciona con o sin viaje y con
@@ -80,10 +97,14 @@ class TrackingViewModel @Inject constructor(
      */
     fun fireSos(silent: Boolean = false) {
         viewModelScope.launch {
-            if (!sosRepository.fire(silent) || silent) return@launch
-            _sosSent.value = true
-            kotlinx.coroutines.delay(3_000)
-            _sosSent.value = false
+            val result = sosRepository.fire(silent)
+            if (result == SosRepository.Result.NO_IDENTITY || silent) return@launch
+            sosFeedbackJob?.cancel()
+            sosFeedbackJob = viewModelScope.launch {
+                _sosResult.value = result
+                delay(sosFeedbackMs(result))
+                _sosResult.value = null
+            }
         }
     }
 

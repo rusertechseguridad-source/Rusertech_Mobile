@@ -13,9 +13,10 @@ import com.rusertech.mobile.service.TrackingService
 import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,29 +38,71 @@ class SosRepository @Inject constructor(
     private val networkUtil: NetworkUtil,
     @ApplicationScope private val appScope: CoroutineScope
 ) {
+    /** Resultado del disparo, para que la pantalla no confirme de más. */
+    enum class Result {
+        /** Sin conductor registrado: no hay a quién atribuir el SOS. */
+        NO_IDENTITY,
+        /** Guardado con posición y con red: el envío ya está en curso. */
+        SAVED,
+        /** Guardado con posición pero sin red: sale cuando vuelva la conexión. */
+        SAVED_OFFLINE,
+        /** Guardado SIN ninguna posición conocida: queda en cola hasta el primer fix. */
+        QUEUED_NO_POSITION,
+        /** No se pudo guardar en el teléfono: hay que volver a intentarlo. */
+        FAILED
+    }
+
     /**
      * Guarda el SOS y lo despacha. Corre en el scope de aplicación: si la
      * pantalla que lo disparó se destruye en ese instante, el SOS se completa
      * igual.
      *
-     * @return false si no hay conductor registrado (no hay a quién atribuir el SOS).
+     * Devuelve apenas el SOS queda guardado en el teléfono, sin esperar al
+     * servidor: la confirmación (vibración y texto) no depende de la señal.
+     * El envío sigue en segundo plano y, si falla, lo reintenta la
+     * sincronización.
      */
-    suspend fun fire(silent: Boolean): Boolean = appScope.async {
-        val identity = userRepository.userIdentity.firstOrNull() ?: return@async false
-        val location = TrackingService.lastLocation.value
-        eventRepository.createEvent(
-            EventType.SOS, identity, location?.latitude, location?.longitude,
-            metadata = mapOf(
-                "battery" to BatteryUtil.getLevel(context).toString(),
-                "network" to if (networkUtil.isOnline()) "online" else "offline"
-            ),
-            // Viaje activo al momento del disparo (null en Seguimiento Libre).
-            tripId = prefs.activeTrip.firstOrNull()?.tripId
-        )
-        // La vibración confirma un SOS ya guardado en el teléfono.
-        if (!silent) vibrate()
-        true
-    }.await()
+    suspend fun fire(silent: Boolean): Result {
+        val saved = CompletableDeferred<Result>()
+        val job = appScope.launch {
+            val identity = userRepository.userIdentity.firstOrNull()
+            if (identity == null) {
+                saved.complete(Result.NO_IDENTITY)
+                return@launch
+            }
+            val location = TrackingService.lastLocation.value
+            val online = networkUtil.isOnline()
+            eventRepository.createEvent(
+                EventType.SOS, identity, location?.latitude, location?.longitude,
+                metadata = mapOf(
+                    "battery" to BatteryUtil.getLevel(context).toString(),
+                    "network" to if (online) "online" else "offline"
+                ),
+                // Viaje activo al momento del disparo (null en Seguimiento Libre).
+                tripId = prefs.activeTrip.firstOrNull()?.tripId,
+                onSaved = { awaitingFix ->
+                    // La vibración confirma un SOS ya guardado en el teléfono.
+                    if (!silent) vibrate()
+                    saved.complete(
+                        when {
+                            awaitingFix -> Result.QUEUED_NO_POSITION
+                            online -> Result.SAVED
+                            else -> Result.SAVED_OFFLINE
+                        }
+                    )
+                }
+            )
+        }
+        // Si el guardado falla antes de confirmar, la pantalla no queda
+        // esperando: se informa FAILED para que el conductor lo reintente.
+        job.invokeOnCompletion { cause ->
+            if (!saved.isCompleted) {
+                Log.e("SosRepository", "El SOS no se pudo guardar", cause)
+                saved.complete(Result.FAILED)
+            }
+        }
+        return saved.await()
+    }
 
     private fun vibrate() {
         try {

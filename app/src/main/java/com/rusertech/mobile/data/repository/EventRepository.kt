@@ -60,6 +60,10 @@ class EventRepository @Inject constructor(
      * Libre). Con un default, omitirlo compilaba sin aviso y el evento salía
      * sin TripId aunque hubiera un viaje activo, por lo que no llegaba a
      * trip_events.
+     *
+     * [onSaved] se invoca apenas el evento queda guardado en Room, ANTES del
+     * envío inmediato (que puede tardar segundos con mala señal). Recibe true
+     * si el evento quedó en cola hasta el primer fix (sin ninguna posición).
      */
     suspend fun createEvent(
         type: EventType,
@@ -68,7 +72,8 @@ class EventRepository @Inject constructor(
         longitude: Double?,
         notes: String = "",
         metadata: Map<String, String> = emptyMap(),
-        tripId: String?
+        tripId: String?,
+        onSaved: ((awaitingFix: Boolean) -> Unit)? = null
     ): Long {
         // 0,0 exacto se trata como "sin fix": es el valor centinela que
         // producía el bug y no es una posición real de ningún vehículo de la
@@ -121,11 +126,13 @@ class EventRepository @Inject constructor(
                     )
                 )
                 hasAwaitingFix = true
+                onSaved?.invoke(true)
                 return id
             }
         }
 
         val id = dao.insert(entity)
+        onSaved?.invoke(false)
         if (networkUtil.isOnline() && identity.apiKey.isNotBlank()) {
             tryImmediateSend(identity, entity.copy(id = id))
         }
