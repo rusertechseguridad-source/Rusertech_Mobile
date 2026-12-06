@@ -118,6 +118,25 @@ class TrackingService : Service() {
         //    de GPS llegan a ~150 m en 30 s.
         private const val VEHICLE_SPEED_MS = 4.0f
         private const val VEHICLE_WINDOW_DISPLACEMENT_M = 200f
+        // Ventana aceptada para la hora del fix respecto del reloj del
+        // teléfono. Fuera de ella la hora del fix se considera inválida
+        // (receptor sin hora todavía, error de semana GPS, hora adelantada)
+        // y se usa la del teléfono. Asimétrica: un fix puede ser viejo (lote,
+        // callback demorado), pero no del futuro; un punto "futuro" quedaría
+        // como la última posición conocida.
+        private const val MAX_FIX_AGE_MS = 24 * 3_600_000L
+        private const val MAX_FIX_AHEAD_MS = 5 * 60_000L
+
+        /**
+         * Instante de medición del fix (`location.time`, UTC). Si falta o
+         * cae fuera de la ventana respecto de [now], se usa [now] para no
+         * registrar un punto fuera del recorrido.
+         */
+        internal fun fixTimestamp(location: Location, now: Long): Long {
+            val t = location.time
+            val valid = t > 0 && t <= now + MAX_FIX_AHEAD_MS && now - t <= MAX_FIX_AGE_MS
+            return if (valid) t else now
+        }
         private const val NOTIFICATION_ID = 1001
         private const val REVOKED_NOTIFICATION_ID = 1002
         private const val CREDENTIAL_WARNING_NOTIFICATION_ID = 1003
@@ -217,7 +236,10 @@ class TrackingService : Service() {
                         heading = if (location.hasBearing()) location.bearing else 0f,
                         altitude = location.altitude,
                         battery = BatteryUtil.getLevel(this@TrackingService),
-                        timestamp = now,
+                        // Hora del fix (GPS), no la del procesamiento: el
+                        // recorrido es evidencia y cada punto lleva el
+                        // instante en que se midió.
+                        timestamp = fixTimestamp(location, now),
                         tripId = currentTrip?.tripId
                     )
                     locationRepository.saveLocation(id, point)
