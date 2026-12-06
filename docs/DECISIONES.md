@@ -93,10 +93,28 @@ No agregar más lógica para estos casos.
     donde está él.
   - Fallan del lado seguro: el operador recibe un aviso de más, nunca uno de
     menos.
-- **H3 (pendiente de decisión) — parada NO declarada y conductor caminando:**
-  al salir del radio de 50 m se reinicia el reloj del `MOB_STOP`, así que el
-  aviso de "vehículo detenido" no sale mientras camina. Propuesta del auditor:
-  mover el ancla sin reiniciar el reloj.
+- **H3 (decidido 06/12, pendiente de auditoría externa y de campo) — parada NO
+  declarada y conductor caminando:** antes, al salir del radio de 50 m se
+  reiniciaba el reloj del `MOB_STOP` y el aviso no salía mientras el conductor
+  caminaba. Decisión de Gustavo: que sea inteligente. Con el vehículo detenido,
+  caminar (entrega, baño) no cierra la parada ni reinicia el reloj, ni suma al
+  auto-resume por tiempo. La parada termina con movimiento de vehículo
+  (velocidad válida ≥ 4 m/s en dos fixes seguidos, o 200 m en ~30 s) o al
+  alejarse más de 300 m del lugar donde se detuvo. El `MOB_STOP` lleva la
+  posición del teléfono (regla 13) y, si el teléfono está a más de 50 m del
+  lugar de la parada, `phone_distance_m`, `vehicle_lat` y `vehicle_lon`.
+  Contracaras aceptadas:
+  - Embotellamiento muy lento (menos de 300 m de avance durante
+    `stopThresholdMinutes`, sin dos fixes seguidos a ≥ 14 km/h ni 200 m en
+    30 s): puede salir un `MOB_STOP`; por GPS no se distingue de una caminata.
+  - Al arrancar después de una parada, el cierre espera la evidencia de
+    vehículo (hasta ~1 min con fixes cada 30 s): si en ese lapso se cumple el
+    umbral, el `MOB_STOP` sale con el vehículo ya en marcha (estuvo detenido
+    más del umbral, no es falso) y `phone_distance_m` mide al vehículo que se
+    va.
+  - Caminar más de 300 m cierra la parada; si el conductor se queda quieto
+    lejos, la parada nueva se ancla donde está él. Lo cubre el caso
+    "conductor separado del vehículo" del Bloque 2.
 - **SOS sin ninguna posición guardada:** si el teléfono no tiene ningún fix ni
   puntos en Room (por ejemplo, el primer uso con el seguimiento apagado), el
   SOS queda en cola hasta el primer fix.

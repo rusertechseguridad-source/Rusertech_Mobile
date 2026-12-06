@@ -361,7 +361,18 @@ class TrackingService : Service() {
             declaredStopAnchor = null
         }
 
-        if (!isMoving) {
+        // H3: con un episodio de parada abierto, moverse SIN evidencia de
+        // vehículo es el conductor caminando (entrega, baño, oficina): el
+        // vehículo sigue parado. Ese movimiento no cierra el episodio ni
+        // reinicia el reloj del MOB_STOP, y tampoco suma al auto-resume por
+        // tiempo. El episodio termina con evidencia de vehículo o al alejarse
+        // más de AUTO_RESUME_DISTANCE_M del ancla (tránsito muy lento, que
+        // por GPS no se distingue de una caminata).
+        val driverDistanceM = stopAnchor?.distanceTo(location) ?: 0f
+        val walkingAway = isMoving && vehicleStoppedSince != 0L && !vehicleEvidence &&
+            driverDistanceM <= AUTO_RESUME_DISTANCE_M
+
+        if (!isMoving || walkingAway) {
             movingSince = 0L
             if (vehicleStoppedSince == 0L) {
                 vehicleStoppedSince = now
@@ -392,8 +403,22 @@ class TrackingService : Service() {
                 wasDeclared = false
                 vehicleStoppedSince = now
             } else if (!stopEventSent && now - vehicleStoppedSince > config.stopThresholdMs) {
+                // La posición del evento es la del TELÉFONO (el evento también
+                // entra al recorrido: regla 13, nada de puntos donde el
+                // teléfono no estuvo). Con el teléfono fuera del radio de
+                // parada, Meta agrega dónde quedó detenido el vehículo (el
+                // ancla) y a qué distancia está el teléfono.
+                val meta = buildMap {
+                    put("stop_duration_seconds", ((now - vehicleStoppedSince) / 1000).toString())
+                    val anchor = stopAnchor
+                    if (anchor != null && driverDistanceM > STOP_RADIUS_M) {
+                        put("phone_distance_m", driverDistanceM.toInt().toString())
+                        put("vehicle_lat", anchor.latitude.toString())
+                        put("vehicle_lon", anchor.longitude.toString())
+                    }
+                }
                 eventRepository.createEvent(EventType.VEHICLE_STOP, id, location.latitude, location.longitude,
-                    metadata = mapOf("stop_duration_seconds" to ((now - vehicleStoppedSince) / 1000).toString()), tripId = tripId)
+                    metadata = meta, tripId = tripId)
                 stopEventSent = true  // un solo MOB_STOP por episodio de parada
             }
         } else {
