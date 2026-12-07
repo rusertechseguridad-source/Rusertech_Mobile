@@ -1,23 +1,36 @@
 package com.rusertech.mobile.data.repository
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import androidx.core.content.ContextCompat
+import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.di.ApplicationScope
 import com.rusertech.mobile.domain.model.EventType
+import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.service.TrackingService
 import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,21 +50,38 @@ class SosRepository @Inject constructor(
     private val userRepository: UserRepository,
     private val prefs: UserPreferences,
     private val networkUtil: NetworkUtil,
+    private val fusedClient: FusedLocationProviderClient,
     @ApplicationScope private val appScope: CoroutineScope
 ) {
     /** Resultado del disparo, para que la pantalla no confirme de más. */
     enum class Result {
         /** Sin conductor registrado: no hay a quién atribuir el SOS. */
         NO_IDENTITY,
-        /** Guardado con posición y con red: el envío ya está en curso. */
+        /** Guardado con posición actual y con red: el envío ya está en curso. */
         SAVED,
-        /** Guardado con posición pero sin red: sale cuando vuelva la conexión. */
+        /** Guardado con posición actual pero sin red: sale cuando vuelva la conexión. */
         SAVED_OFFLINE,
+        /**
+         * Guardado con la última posición conocida, de hace más de 2 minutos
+         * (staleLocation). Sale con o sin red; el conductor tiene que saber
+         * que no lo ubican donde está ahora.
+         */
+        SAVED_STALE,
         /** Guardado SIN ninguna posición conocida: queda en cola hasta el primer fix. */
         QUEUED_NO_POSITION,
         /** No se pudo guardar en el teléfono: hay que volver a intentarlo. */
         FAILED
     }
+
+    private val repeatGuard = SosRepeatGuard<CompletableDeferred<Result>>(
+        windowMs = SOS_REPEAT_WINDOW_MS,
+        clock = { SystemClock.elapsedRealtime() }
+    )
+
+    // Un solo empuje de la cola y un solo pedido de fix a la vez, aunque el
+    // conductor apriete muchas veces seguidas.
+    private val reconfirmSyncRunning = AtomicBoolean(false)
+    private val oneShotFixRunning = AtomicBoolean(false)
 
     /**
      * Guarda el SOS y lo despacha. Corre en el scope de aplicación: si la
@@ -66,95 +96,178 @@ class SosRepository @Inject constructor(
     suspend fun fire(silent: Boolean): Result {
         val saved = CompletableDeferred<Result>()
         val job = appScope.launch {
-            val identity = userRepository.userIdentity.firstOrNull()
-            if (identity == null) {
-                saved.complete(Result.NO_IDENTITY)
-                return@launch
+            try {
+                dispatch(silent, saved)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Una excepción no capturada en el scope de aplicación cierra la
+                // app (y con ella el seguimiento). Se registra y la pantalla
+                // recibe FAILED para que el conductor vuelva a intentar.
+                Log.e("SosRepository", "El SOS no se pudo guardar", e)
             }
-            // A2: si este conductor ya disparó un SOS hace menos de
-            // SOS_REPEAT_WINDOW_MS, la nueva pulsación no crea otro evento (ni
-            // otro aviso al operador): confirma con el resultado del anterior.
-            // Si ese SOS anterior no se pudo guardar, esta pulsación lo
-            // intenta de nuevo.
-            val key = "${identity.documentId}|${identity.plate}"
-            while (true) {
-                val previous = claimOrReuse(key, saved) ?: break
-                val result = previous.await()
-                if (result != Result.FAILED) {
-                    if (!silent) vibrate()
-                    saved.complete(result)
-                    return@launch
-                }
-            }
-            // A1: solo un fix reciente cuenta como posición actual. Sin él,
-            // EventRepository usa el último punto guardado y marca el evento
-            // con staleLocation y su antigüedad.
-            val location = TrackingService.freshLocation()
-            val online = networkUtil.isOnline()
-            eventRepository.createEvent(
-                EventType.SOS, identity, location?.latitude, location?.longitude,
-                metadata = mapOf(
-                    "battery" to BatteryUtil.getLevel(context).toString(),
-                    "network" to if (online) "online" else "offline"
-                ),
-                // Viaje activo al momento del disparo (null en Seguimiento Libre).
-                tripId = prefs.activeTrip.firstOrNull()?.tripId,
-                onSaved = { awaitingFix ->
-                    // La vibración confirma un SOS ya guardado en el teléfono.
-                    if (!silent) vibrate()
-                    saved.complete(
-                        when {
-                            awaitingFix -> Result.QUEUED_NO_POSITION
-                            online -> Result.SAVED
-                            else -> Result.SAVED_OFFLINE
-                        }
-                    )
-                }
-            )
         }
-        // Si el guardado falla antes de confirmar, la pantalla no queda
+        // Si el guardado no llegó a confirmarse, la pantalla no queda
         // esperando: se informa FAILED para que el conductor lo reintente.
-        job.invokeOnCompletion { cause ->
+        job.invokeOnCompletion {
             if (!saved.isCompleted) {
-                Log.e("SosRepository", "El SOS no se pudo guardar", cause)
                 // Un SOS que no se guardó no frena al siguiente intento. Se
                 // libera antes de completar: quien espera este resultado y
                 // vuelve a intentar encuentra el lugar libre.
-                synchronized(this) { if (recent?.result === saved) recent = null }
+                repeatGuard.release(saved)
                 saved.complete(Result.FAILED)
             }
         }
         return saved.await()
     }
 
-    /** Último SOS disparado: conductor, instante (reloj monotónico) y resultado. */
-    private class RecentSos(val key: String, val atMs: Long, val result: CompletableDeferred<Result>)
+    private suspend fun dispatch(silent: Boolean, saved: CompletableDeferred<Result>) {
+        val identity = userRepository.userIdentity.firstOrNull()
+        if (identity == null) {
+            saved.complete(Result.NO_IDENTITY)
+            return
+        }
+        // A1: solo un fix reciente cuenta como posición actual. Sin él,
+        // EventRepository usa el último punto guardado y marca el evento
+        // con staleLocation y su antigüedad.
+        val location = TrackingService.freshLocation()
 
-    private var recent: RecentSos? = null  // protegido por synchronized(this)
-
-    /**
-     * Devuelve el resultado del SOS anterior si es del mismo conductor y de
-     * hace menos de [SOS_REPEAT_WINDOW_MS]. Si no, registra [saved] como el
-     * SOS vigente y devuelve null: hay que crear el evento.
-     */
-    private fun claimOrReuse(key: String, saved: CompletableDeferred<Result>): CompletableDeferred<Result>? =
-        synchronized(this) {
-            val now = SystemClock.elapsedRealtime()
-            val last = recent
-            if (last != null && last.key == key && now - last.atMs < SOS_REPEAT_WINDOW_MS) {
-                last.result
-            } else {
-                recent = RecentSos(key, now, saved)
-                null
+        // A2: ver SosRepeatGuard. Si el SOS vigente no se pudo guardar, esta
+        // pulsación lo intenta de nuevo.
+        val key = "${identity.documentId}|${identity.plate}"
+        while (true) {
+            val previous = repeatGuard.claimOrReuse(key, location != null, saved) ?: break
+            val result = previous.await()
+            if (result != Result.FAILED) {
+                if (!silent) vibrate()
+                saved.complete(reconfirm(result, identity))
+                return
             }
         }
 
+        val online = networkUtil.isOnline()
+        eventRepository.createEvent(
+            EventType.SOS, identity, location?.latitude, location?.longitude,
+            metadata = mapOf(
+                "battery" to BatteryUtil.getLevel(context).toString(),
+                "network" to if (online) "online" else "offline"
+            ),
+            // Viaje activo al momento del disparo (null en Seguimiento Libre).
+            tripId = prefs.activeTrip.firstOrNull()?.tripId,
+            onSaved = { position ->
+                // La vibración confirma un SOS ya guardado en el teléfono.
+                if (!silent) vibrate()
+                if (position == EventRepository.SavedPosition.AWAITING_FIX) {
+                    requestFixForQueuedSos(identity)
+                }
+                saved.complete(
+                    when (position) {
+                        EventRepository.SavedPosition.AWAITING_FIX -> Result.QUEUED_NO_POSITION
+                        EventRepository.SavedPosition.STALE -> Result.SAVED_STALE
+                        EventRepository.SavedPosition.CURRENT ->
+                            if (online) Result.SAVED else Result.SAVED_OFFLINE
+                    }
+                )
+            }
+        )
+    }
+
+    /**
+     * Pulsación absorbida por la ventana de SOS repetido: no crea otro evento,
+     * pero si ahora hay red empuja la cola, por si el SOS vigente quedó sin
+     * enviar (sin señal o con un envío inmediato fallido). El servidor
+     * descarta los duplicados, así que reenviar es seguro. El texto refleja la
+     * red de ahora, no la del primer toque.
+     */
+    private fun reconfirm(previous: Result, identity: UserIdentity): Result {
+        val online = networkUtil.isOnline()
+        if (online && reconfirmSyncRunning.compareAndSet(false, true)) {
+            appScope.launch {
+                try {
+                    eventRepository.syncPending(identity)
+                } finally {
+                    reconfirmSyncRunning.set(false)
+                }
+            }
+        }
+        if (previous == Result.QUEUED_NO_POSITION) requestFixForQueuedSos(identity)
+        return when (previous) {
+            Result.SAVED, Result.SAVED_OFFLINE -> if (online) Result.SAVED else Result.SAVED_OFFLINE
+            else -> previous
+        }
+    }
+
+    /**
+     * SOS en cola sin ninguna posición con el seguimiento detenido: ningún
+     * fix lo va a liberar, porque el servicio no está pidiendo ubicación. Se
+     * pide un fix único al sistema y, si llega, el SOS sale con esa posición
+     * (marcado queuedUntilFix: es la del primer GPS posterior al aviso). Con
+     * el seguimiento activo no hace falta: el servicio entrega cada fix a
+     * [EventRepository.onFixAvailable].
+     */
+    @SuppressLint("MissingPermission") // se verifica el permiso antes de pedir el fix
+    private fun requestFixForQueuedSos(identity: UserIdentity) {
+        if (TrackingService.isRunning.value) return
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+        if (!oneShotFixRunning.compareAndSet(false, true)) return
+        appScope.launch {
+            try {
+                val cancel = CancellationTokenSource()
+                // Play Services corta el pedido a los 2 min aunque el CPU
+                // duerma; el withTimeoutOrNull es un tope de respaldo. Un fix
+                // en caché de más de 30 s no sirve: sería anterior al SOS.
+                val request = CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                    .setDurationMillis(ONE_SHOT_FIX_TIMEOUT_MS)
+                    .setMaxUpdateAgeMillis(ONE_SHOT_FIX_MAX_CACHE_MS)
+                    .build()
+                val fix = try {
+                    withTimeoutOrNull(ONE_SHOT_FIX_TIMEOUT_MS + 5_000L) {
+                        fusedClient.getCurrentLocation(request, cancel.token).await()
+                    }
+                } finally {
+                    cancel.cancel()
+                    // Libre apenas termina el pedido: el envío que sigue puede
+                    // tardar con mala señal y no tiene que frenar otro pedido.
+                    oneShotFixRunning.set(false)
+                }
+                if (fix != null) {
+                    eventRepository.onFixAvailable(identity, fix.latitude, fix.longitude)
+                } else {
+                    Log.w("SosRepository", "Sin fix para el SOS en cola; se reintenta al volver a la pantalla o al activar la ubicación")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                oneShotFixRunning.set(false)
+                Log.w("SosRepository", "No se pudo pedir un fix para el SOS en cola", e)
+            }
+        }
+    }
+
+    /**
+     * Reintento del fix único para un SOS que sigue en cola sin posición con
+     * el seguimiento detenido. Lo llama la pantalla principal al volver a
+     * primer plano y cuando el conductor activa la ubicación del teléfono:
+     * siempre con la app en pantalla. Sin SOS en cola no hace nada.
+     */
+    suspend fun retryQueuedSos() {
+        if (TrackingService.isRunning.value) return
+        if (!eventRepository.hasAwaitingFix()) return
+        val identity = userRepository.userIdentity.firstOrNull() ?: return
+        requestFixForQueuedSos(identity)
+    }
+
     private companion object {
-        // A2: un conductor en pánico aprieta varias veces; cada SOS genera un
-        // aviso al operador. La ventana cuenta desde la pulsación que creó el
-        // SOS vigente y no se estira con las siguientes: pasado ese tiempo,
-        // una pulsación nueva es un SOS nuevo.
+        // A2: ventana de SOS repetido por conductor (ver SosRepeatGuard).
         const val SOS_REPEAT_WINDOW_MS = 30_000L
+        // Tiempo máximo de espera del fix único para un SOS en cola.
+        const val ONE_SHOT_FIX_TIMEOUT_MS = 120_000L
+        // Antigüedad máxima de un fix en caché aceptado por ese pedido.
+        const val ONE_SHOT_FIX_MAX_CACHE_MS = 30_000L
     }
 
     private fun vibrate() {

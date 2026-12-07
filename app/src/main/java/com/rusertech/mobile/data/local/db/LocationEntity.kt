@@ -32,7 +32,13 @@ data class LocationEntity(
      * [timestamp]. Un heartbeat lleva [timestamp] = hora de emisión y
      * reutiliza un fix anterior: su fix es [fixAgeSeconds] más viejo. Es la
      * base de la antigüedad que se informa como staleAgeSeconds.
+     *
+     * null en un heartbeat sin antigüedad conocida: su fix no es de
+     * [timestamp] y no se puede presentar como reciente.
      */
-    fun fixTimeMs(): Long =
-        if (isHeartbeat && fixAgeSeconds != null) timestamp - fixAgeSeconds * 1000 else timestamp
+    fun fixTimeMs(): Long? = when {
+        !isHeartbeat -> timestamp
+        fixAgeSeconds != null -> timestamp - fixAgeSeconds * 1000
+        else -> null
+    }
 }

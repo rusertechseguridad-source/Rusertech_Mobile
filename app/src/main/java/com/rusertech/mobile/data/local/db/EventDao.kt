@@ -13,7 +13,9 @@ interface EventDao {
 
     // awaitingFix = 0: un evento que espera su primer fix de GPS NUNCA se envía
     // (sus coordenadas todavía son el placeholder 0,0).
-    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 ORDER BY timestamp ASC LIMIT :limit")
+    // Los SOS van primero: con una cola larga (horas sin red) no esperan
+    // detrás de otros eventos ni quedan fuera del lote.
+    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 ORDER BY (type = 'MOB_SOS') DESC, timestamp ASC LIMIT :limit")
     suspend fun getUnsynced(limit: Int = 30): List<EventEntity>
 
     @Query("UPDATE tracking_events SET isSynced = 1 WHERE id IN (:ids)")

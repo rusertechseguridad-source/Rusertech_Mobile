@@ -108,6 +108,11 @@ class TrackingViewModel @Inject constructor(
         }
     }
 
+    /** Ver [SosRepository.retryQueuedSos]. */
+    fun retryQueuedSos() {
+        viewModelScope.launch { sosRepository.retryQueuedSos() }
+    }
+
     fun startTracking() {
         context.startForegroundService(
             Intent(context, TrackingService::class.java).apply { action = TrackingService.ACTION_START }

@@ -37,6 +37,13 @@ import kotlinx.coroutines.delay
 const val SOS_HOLD_MS = 1_000L
 
 /**
+ * true si el texto chico del botón es una advertencia que el conductor tiene
+ * que notar: el SOS salió con una posición vieja o espera el GPS.
+ */
+fun sosHintIsWarning(result: SosRepository.Result?): Boolean =
+    result == SosRepository.Result.SAVED_STALE || result == SosRepository.Result.QUEUED_NO_POSITION
+
+/**
  * Texto principal y secundario del botón de pánico según el resultado del
  * último disparo. Con [result] null muestra el texto de reposo de cada
  * pantalla ([idleLabel] / [idleHint]).
@@ -48,6 +55,8 @@ fun sosButtonText(result: SosRepository.Result?, idleLabel: String, idleHint: St
             stringResource(R.string.sos_saved_short) to stringResource(R.string.sos_sending_hint)
         SosRepository.Result.SAVED_OFFLINE ->
             stringResource(R.string.sos_saved_short) to stringResource(R.string.sos_saved_hint)
+        SosRepository.Result.SAVED_STALE ->
+            stringResource(R.string.sos_saved_short) to stringResource(R.string.sos_stale_hint)
         SosRepository.Result.QUEUED_NO_POSITION ->
             stringResource(R.string.sos_queued_short) to stringResource(R.string.sos_queued_hint)
         SosRepository.Result.FAILED ->
@@ -66,7 +75,8 @@ fun sosFeedbackMs(result: SosRepository.Result): Long =
  * cancela.
  *
  * @param label texto principal; [hint] va debajo, más chico. Si [hint] es null
- *   solo se muestra [label] (por ejemplo, la confirmación "Enviado").
+ *   solo se muestra [label]. La confirmación nunca dice "Enviado": el SOS
+ *   se confirma guardado ("Guardado"), el envío no depende del teléfono.
  */
 @Composable
 fun SosHoldButton(
@@ -74,7 +84,8 @@ fun SosHoldButton(
     hint: String?,
     onTrigger: () -> Unit,
     modifier: Modifier = Modifier,
-    labelSize: TextUnit = 20.sp
+    labelSize: TextUnit = 20.sp,
+    hintWarning: Boolean = false
 ) {
     // El lambda puede cambiar entre recomposiciones (modo silencioso): se
     // dispara siempre la versión vigente.
@@ -115,7 +126,13 @@ fun SosHoldButton(
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, fontSize = labelSize, fontWeight = FontWeight.Bold, color = Color.White)
             if (hint != null) {
-                Text(hint, fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                // Una advertencia (posición vieja, en cola sin GPS) se lee de
+                // un vistazo: blanco pleno, en negrita y un punto más grande.
+                if (hintWarning) {
+                    Text(hint, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                } else {
+                    Text(hint, fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+                }
             }
         }
     }

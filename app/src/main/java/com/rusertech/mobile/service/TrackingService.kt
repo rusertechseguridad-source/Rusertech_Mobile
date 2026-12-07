@@ -181,6 +181,32 @@ class TrackingService : Service() {
             val ageNs = nowElapsedNs - fixElapsedNs
             return ageNs in 0L..(maxAgeMs * 1_000_000L)
         }
+
+        /**
+         * Antigüedad (ms) de [location], o null si no se puede calcular. Ver
+         * la sobrecarga con los instantes explícitos.
+         */
+        fun fixAgeMs(location: Location): Long? = fixAgeMs(
+            location.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos(),
+            location.time, System.currentTimeMillis()
+        )
+
+        /**
+         * Antigüedad (ms) de un fix. Con su instante monotónico
+         * ([fixElapsedNs] > 0) se mide con el reloj del sistema, que no se
+         * puede cambiar a mano y no depende de la ventana de 24 h de
+         * [fixTimestamp]; sin él, con la hora del teléfono. Devuelve null si
+         * la antigüedad sale negativa o no hay ningún instante: quien la usa
+         * marca la posición como vieja sin informar un número falso.
+         */
+        internal fun fixAgeMs(fixElapsedNs: Long, nowElapsedNs: Long, fixTimeMs: Long, nowMs: Long): Long? {
+            val ageMs = when {
+                fixElapsedNs > 0L -> (nowElapsedNs - fixElapsedNs) / 1_000_000L
+                fixTimeMs > 0L -> nowMs - fixTimeMs
+                else -> return null
+            }
+            return ageMs.takeIf { it >= 0L }
+        }
         // Sección 10.1: true cuando el backend respondió 403 (acceso revocado a propósito)
         private val _accessRevoked = MutableStateFlow(false)
         val accessRevoked: StateFlow<Boolean> = _accessRevoked.asStateFlow()
@@ -610,7 +636,10 @@ class TrackingService : Service() {
                 timestamp = now,
                 tripId = tripId,
                 isHeartbeat = true,
-                fixAgeSeconds = (now - source.time) / 1000
+                // Antigüedad con el reloj monotónico: no depende de la hora
+                // del teléfono ni de la ventana de 24 h de fixTimestamp.
+                // null (no calculable) sale como posición vieja sin antigüedad.
+                fixAgeSeconds = fixAgeMs(source)?.div(1000)
             )
         } else {
             val lastKnown = locationRepository.lastKnownPoint() ?: return false
@@ -623,7 +652,9 @@ class TrackingService : Service() {
                 tripId = tripId,
                 isHeartbeat = true,
                 // Desde el fix GPS: la fila puede ser un heartbeat anterior.
-                fixAgeSeconds = (now - lastKnown.fixTimeMs()) / 1000
+                // Sin dato (heartbeat de antigüedad desconocida, o reloj del
+                // teléfono detrás de la hora GPS) queda null: nunca 0.
+                fixAgeSeconds = lastKnown.fixTimeMs()?.let { now - it }?.takeIf { it >= 0 }?.div(1000)
             )
         }
         locationRepository.saveLocation(id, point)

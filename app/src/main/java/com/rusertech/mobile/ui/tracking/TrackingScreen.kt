@@ -38,6 +38,7 @@ import com.rusertech.mobile.R
 import com.rusertech.mobile.domain.model.DriverState
 import com.rusertech.mobile.ui.common.SosHoldButton
 import com.rusertech.mobile.ui.common.sosButtonText
+import com.rusertech.mobile.ui.common.sosHintIsWarning
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.BatteryUtil
 
@@ -106,10 +107,18 @@ fun TrackingScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 hasBgPermission = com.rusertech.mobile.ui.common.PermissionHandler.hasBackgroundLocation(context)
+                // SOS en cola sin posición con el seguimiento detenido: se
+                // vuelve a pedir el fix cada vez que la app vuelve a pantalla.
+                viewModel.retryQueuedSos()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Ídem cuando el conductor activa la ubicación del teléfono (el banner
+    // de ubicación apagada lo lleva a Ajustes).
+    LaunchedEffect(locationEnabled) {
+        if (locationEnabled) viewModel.retryQueuedSos()
     }
     var showBgDialog by remember { mutableStateOf(false) }
     var bgDialogShown by rememberSaveable { mutableStateOf(false) }
@@ -735,7 +744,8 @@ fun TrackingScreen(
                 label = sosLabel,
                 hint = sosHint,
                 onTrigger = { viewModel.fireSos() },
-                modifier = Modifier.width(116.dp).fillMaxHeight()
+                modifier = Modifier.width(116.dp).fillMaxHeight(),
+                hintWarning = sosHintIsWarning(sosResult)
             )
             val endMode = !accessRevoked && isTracking
             Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(14.dp))

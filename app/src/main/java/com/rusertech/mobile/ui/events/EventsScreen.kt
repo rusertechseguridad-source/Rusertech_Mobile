@@ -30,6 +30,7 @@ import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.ui.common.SosHoldButton
 import com.rusertech.mobile.ui.common.sosButtonText
+import com.rusertech.mobile.ui.common.sosHintIsWarning
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.eventSubtype
 import java.text.SimpleDateFormat
@@ -107,7 +108,8 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
                 hint = sosHint,
                 onTrigger = { viewModel.fireSOS() },
                 modifier = Modifier.weight(1f).height(60.dp),
-                labelSize = 16.sp
+                labelSize = 16.sp,
+                hintWarning = sosHintIsWarning(sosResult)
             )
             // B5: emergencia telefónica — abre el MARCADOR con 911 cargado.
             // ACTION_DIAL muestra el número sin llamar solo: cero permisos,

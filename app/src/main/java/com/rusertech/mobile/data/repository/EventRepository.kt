@@ -9,6 +9,7 @@ import com.rusertech.mobile.data.remote.api.HubRawPayload
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.domain.model.UserIdentity
+import com.rusertech.mobile.service.TrackingService
 import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -62,8 +63,8 @@ class EventRepository @Inject constructor(
      * trip_events.
      *
      * [onSaved] se invoca apenas el evento queda guardado en Room, ANTES del
-     * envío inmediato (que puede tardar segundos con mala señal). Recibe true
-     * si el evento quedó en cola hasta el primer fix (sin ninguna posición).
+     * envío inmediato (que puede tardar segundos con mala señal). Recibe con
+     * qué posición quedó guardado ([SavedPosition]).
      */
     suspend fun createEvent(
         type: EventType,
@@ -73,7 +74,7 @@ class EventRepository @Inject constructor(
         notes: String = "",
         metadata: Map<String, String> = emptyMap(),
         tripId: String?,
-        onSaved: ((awaitingFix: Boolean) -> Unit)? = null
+        onSaved: ((SavedPosition) -> Unit)? = null
     ): Long {
         // 0,0 exacto se trata como "sin fix": es el valor centinela que
         // producía el bug y no es una posición real de ningún vehículo de la
@@ -82,6 +83,7 @@ class EventRepository @Inject constructor(
             !(latitude == 0.0 && longitude == 0.0)
 
         val entity: EventEntity
+        var position = SavedPosition.CURRENT
         if (hasFix) {
             entity = EventEntity(
                 type = type.code,
@@ -98,20 +100,25 @@ class EventRepository @Inject constructor(
                 // Última posición conocida + marca de posición vieja. La
                 // antigüedad se mide desde el fix GPS, no desde la fila: un
                 // heartbeat se guarda con la hora de emisión y reutiliza un
-                // fix anterior.
-                val ageSeconds = (System.currentTimeMillis() - lastKnown.fixTimeMs()) / 1000
+                // fix anterior. Si el servicio tiene en memoria un fix que
+                // ya no es reciente, también cuenta: el evento se marca
+                // viejo aunque la fila parezca nueva.
+                val nowMs = System.currentTimeMillis()
+                val roomAgeMs = lastKnown.fixTimeMs()?.let { nowMs - it }?.takeIf { it >= 0 }
+                val memory = TrackingService.lastLocation.value
+                val stale = staleMetadata(
+                    roomAgeMs = roomAgeMs,
+                    memoryAgeMs = memory?.let { TrackingService.fixAgeMs(it) },
+                    memoryPresent = memory != null
+                )
+                if (stale.isNotEmpty()) position = SavedPosition.STALE
                 entity = EventEntity(
                     type = type.code,
                     latitude = lastKnown.latitude,
                     longitude = lastKnown.longitude,
                     timestamp = System.currentTimeMillis(),
                     notes = notes,
-                    metadataJson = encodeMetadata(
-                        metadata + mapOf(
-                            "staleLocation" to "true",
-                            "staleAgeSeconds" to ageSeconds.toString()
-                        )
-                    ),
+                    metadataJson = encodeMetadata(metadata + stale),
                     tripId = tripId
                 )
             } else {
@@ -129,13 +136,13 @@ class EventRepository @Inject constructor(
                     )
                 )
                 hasAwaitingFix = true
-                onSaved?.invoke(true)
+                onSaved?.invoke(SavedPosition.AWAITING_FIX)
                 return id
             }
         }
 
         val id = dao.insert(entity)
-        onSaved?.invoke(false)
+        onSaved?.invoke(position)
         if (networkUtil.isOnline() && identity.apiKey.isNotBlank()) {
             tryImmediateSend(identity, entity.copy(id = id))
         }
@@ -159,6 +166,9 @@ class EventRepository @Inject constructor(
             syncPending(identity)
         }
     }
+
+    /** true si hay eventos guardados que esperan su primer fix de GPS. */
+    suspend fun hasAwaitingFix(): Boolean = dao.countAwaitingFix() > 0
 
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
         if (identity.apiKey.isBlank()) return@runCatching 0
@@ -196,6 +206,53 @@ class EventRepository @Inject constructor(
             val resp = api.ingest(identity.apiKey, entity.toHubPayload(identity, driverState))
             if (resp.isSuccessful) dao.markSynced(listOf(entity.id))
         } catch (_: Exception) { /* WorkManager reintentará */ }
+    }
+
+    /** Con qué posición quedó guardado un evento manual. */
+    enum class SavedPosition {
+        /** Fix reciente, o último punto guardado de hasta [TrackingService.FRESH_FIX_MAX_AGE_MS]. */
+        CURRENT,
+        /** Último punto guardado, más viejo: el evento lleva staleLocation. */
+        STALE,
+        /** Sin ninguna posición: en cola hasta el primer fix. */
+        AWAITING_FIX
+    }
+
+    companion object {
+        /**
+         * Marca de posición vieja para un evento que sale con el último punto
+         * guardado.
+         *
+         * - [roomAgeMs]: antigüedad del fix de ese punto, con el reloj del
+         *   teléfono; null si no se conoce (reloj detrás de la hora GPS, o
+         *   heartbeat sin antigüedad).
+         * - [memoryAgeMs]: antigüedad, con el reloj monotónico, del último fix
+         *   que tiene el servicio en memoria; [memoryPresent] indica si hay
+         *   uno (aunque su antigüedad no se pueda calcular).
+         *
+         * Reglas:
+         * - Sin fix en memoria (servicio recién reiniciado o detenido) y punto
+         *   de hasta [TrackingService.FRESH_FIX_MAX_AGE_MS]: sin marca.
+         * - Con un fix en memoria: el evento llegó acá porque ese fix ya no es
+         *   reciente, así que se marca siempre viejo, con la mayor de las dos
+         *   antigüedades.
+         * - Más viejo: staleLocation + staleAgeSeconds.
+         * - Antigüedad desconocida: staleLocation sin staleAgeSeconds, antes
+         *   que informar un número falso.
+         */
+        internal fun staleMetadata(
+            roomAgeMs: Long?,
+            memoryAgeMs: Long? = null,
+            memoryPresent: Boolean = false
+        ): Map<String, String> {
+            val ageMs = listOfNotNull(roomAgeMs, memoryAgeMs).maxOrNull()
+                ?: return mapOf("staleLocation" to "true")
+            if (!memoryPresent && ageMs <= TrackingService.FRESH_FIX_MAX_AGE_MS) return emptyMap()
+            return mapOf(
+                "staleLocation" to "true",
+                "staleAgeSeconds" to (ageMs / 1000).toString()
+            )
+        }
     }
 
     private fun encodeMetadata(metadata: Map<String, String>): String =

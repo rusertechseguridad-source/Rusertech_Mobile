@@ -54,6 +54,58 @@ cambio está en `git log`; acá queda solo la regla vigente.
 - **Custodia: modo silencioso** (sin vibración ni confirmación en pantalla).
   El código ya lo admite (`SosRepository.fire(silent)`); falta el perfil de
   custodia que lo active.
+- **Posición del SOS y de los eventos manuales (A1, app 1.1.1):**
+  - Cuenta como actual solo un fix de hasta **2 min**, medido con el reloj
+    monotónico del teléfono (no se altera cambiando la hora).
+  - Sin un fix así, el evento sale con el último punto guardado, marcado
+    `staleLocation` + `staleAgeSeconds` (antigüedad de su fix GPS, no de la
+    fila). Esa antigüedad se calcula con el reloj del teléfono contra la hora
+    GPS del punto: si el reloj quedó atrás y da negativa, sale la marca sin
+    número.
+  - Gracia de 2 min: el último punto guardado de hasta 2 min sale sin marca
+    **solo si el servicio no tiene ningún fix en memoria** (recién reiniciado o
+    detenido). Si tiene uno y ya no es reciente, el evento sale siempre
+    marcado, con la mayor de las dos antigüedades. Límite conocido: como esa
+    antigüedad se mide con el reloj del teléfono contra la hora GPS, con el
+    reloj atrasado hasta 5 min la gracia puede cubrir un punto de hasta unos
+    7 min (solo sin fix en memoria).
+  - El heartbeat guarda la antigüedad de su fix: con el reloj monotónico
+    cuando reutiliza el fix en memoria, y con el reloj del teléfono cuando
+    parte del último punto de Room (después de un reinicio). Si no se puede
+    calcular la guarda vacía (nunca 0) y un evento posterior que se apoye en
+    él sale marcado sin número. Un salto hacia atrás del reloj del teléfono
+    deja los heartbeats sin número hasta el próximo fix real.
+  - El botón dice "Guardado · posición vieja" (resaltado) y el email al
+    operador lo advierte en el asunto, arriba de todo y junto a la ubicación:
+    "es de las HH:MM o antes (al menos N min antes del aviso)". Requiere la API
+    con este cambio desplegada.
+  - No se pide un fix antes de guardar: atrasaría el guardado del SOS y, con
+    un inhibidor, no lo conseguiría.
+  - SOS sin ninguna posición con el seguimiento detenido: después de guardarlo
+    se pide **un** fix al sistema (hasta 2 min, sin fixes en caché de más de
+    30 s); si llega, el SOS sale con esa posición marcada `queuedUntilFix`.
+    Si no llega, se vuelve a pedir cada vez que la app vuelve a pantalla y
+    cuando el conductor activa la ubicación. Con el seguimiento activo lo
+    libera el primer fix del servicio. Condiciones: permiso de ubicación
+    precisa concedido y la app en pantalla; con el teléfono bloqueado el fix
+    puede no llegar (no medido en MIUI). Si llega sin red, el SOS sale con la
+    próxima sincronización, que existe solo si el seguimiento se usó desde el
+    login (pendientes P-13 y P-25).
+  - En la sincronización los SOS pendientes salen primero.
+  - Límite esperado, **no medido en MIUI**: con el vehículo detenido y el
+    teléfono en Doze profundo, o con `intervalIdleSeconds` remoto de más de
+    120 s, los fixes se espacian y una parte de los eventos manuales sale
+    marcada vieja (con un intervalo de X s, aproximadamente 1 − 120/X de
+    ellos). Es correcto: la app no puede saber si el vehículo se movió desde el
+    último fix. Se mide en el campo (T7).
+- **SOS repetido (A2):** dentro de **30 s** del SOS creado, una nueva pulsación
+  del mismo conductor no crea otro evento ni otro aviso: vibra y repite el
+  resultado. Excepciones, para no perder un aviso:
+  - si aquel SOS no se pudo guardar, se intenta de nuevo;
+  - si salió sin un fix reciente y ahora hay uno, sale un SOS nuevo con la
+    posición actual;
+  - si hay red, la pulsación empuja la cola, por si el primero quedó sin
+    enviar.
 
 ### Configuración operativa remota
 

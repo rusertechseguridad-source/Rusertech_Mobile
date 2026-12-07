@@ -1,6 +1,7 @@
 package com.rusertech.mobile.data.local.db
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -26,7 +27,8 @@ class FixTimeTest {
         assertEquals(emitted - 900_000L, point(emitted, isHeartbeat = true, fixAgeSeconds = 900).fixTimeMs())
     }
 
-    @Test fun `heartbeat sin antigüedad registrada - se usa la hora de la fila`() {
-        assertEquals(5_000L, point(5_000L, isHeartbeat = true, fixAgeSeconds = null).fixTimeMs())
+    @Test fun `heartbeat sin antigüedad registrada - el fix no se conoce`() {
+        // Nunca se presenta como reciente: la hora de la fila es la de emisión.
+        assertNull(point(5_000L, isHeartbeat = true, fixAgeSeconds = null).fixTimeMs())
     }
 }

@@ -60,6 +60,7 @@
     <string name="sos_failed_hint">reintentá</string>
     <string name="sos_queued_short">En cola</string>
     <string name="sos_queued_hint">sin GPS</string>
+    <string name="sos_stale_hint">posición vieja</string>
     <string name="location_off_short">Ubicación apagada</string>
     <string name="location_off_banner">La ubicación del teléfono está APAGADA: no se registra el recorrido y un SOS no lleva tu posición actual. Tocá para activarla.</string>
     <string name="sos_a11y">Botón de pánico. Mantener presionado un segundo.</string>
