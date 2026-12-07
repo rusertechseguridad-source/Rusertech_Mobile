@@ -25,7 +25,7 @@ tradicional. Offline-first. Backend: repo hermano `..\Rusertech_Mobile_API`
 (Next.js en Vercel) contra la base del SaaS.
 
 - Repo: `https://github.com/rusertechseguridad-source/Rusertech_Mobile` (rama `main`)
-- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.1.0 (2)
+- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.1.1 (3)
 - Backend: `BACKEND_BASE_URL = https://rusertechmobileapi.vercel.app/`
   (buildConfigField en `app/build.gradle.kts`)
 - Teléfono de pruebas: Redmi Note 8 (`ginkgo`, serie `15ee0514`), Android 11, MIUI.
@@ -43,18 +43,19 @@ tradicional. Offline-first. Backend: repo hermano `..\Rusertech_Mobile_API`
 
 Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo).
 
-## Estado (06/12/2026)
+## Estado (07/12/2026)
 
-- En `origin/main` hasta `cf73009` (docs). Commits locales **sin push**,
-  esperando al auditor externo (diff y reporte en `Rusertech_Auditoria\`):
-  - `69ef333` botón SOS en la pantalla principal (1 s, rojo vivo);
-  - `cfee5dc` hora de cada punto = hora del fix GPS (`service/`);
-  - `7568c44` el SOS confirma al guardarse ("Guardado · enviando", "En cola
-    · sin GPS"...), banner de ubicación apagada;
-  - H3 (`service/`): caminar no corta una parada; ver `docs/DECISIONES.md`.
-- Probado en el Redmi el 06/12 (APK de debug): SOS con y sin ubicación, viaje
-  completo, hora GPS (31 ms con el teléfono quieto). H3 **no** se probó en
-  campo. El APK del Redmi ya no es el `020FC141` del campo T1–T6.
+- En `origin/main` hasta `0eca4c1`. Commits locales **sin push**:
+  - `78716cb` y `c358b7b`: A1/A2, posición vieja visible en el SOS y en el
+    aviso, SOS repetido sin perder avisos, SOS primero en la sincronización
+    (toca `service/`);
+  - `25acbb2`: versión 1.1.1 (3);
+  - el commit de docs que le sigue.
+  Auditoría en `Rusertech_Auditoria\auditorias\` (A1, APK 1.1.1, F1) y estado
+  en `Rusertech_Auditoria\ESTADO_PARA_AUDITOR_EXTERNO.md`.
+- En el Redmi: APK 1.1.1 (3), SHA-256 `7D464E01…96403F7` (copia en
+  `Rusertech_Auditoria\evidencia\`). Abre sin errores; quedó en la pantalla de
+  activación. Login, seguimiento y SOS con este APK **no** se probaron.
 - Rumbo decidido: API, base, fotos y correo pasan a un servidor físico propio
   (sin Vercel ni Supabase). Ver `docs/SERVIDOR_PROPIO.md` del repo de la API;
   para la app solo cambia `BACKEND_BASE_URL` (HTTPS) y un APK nuevo.
@@ -102,6 +103,25 @@ Cada código `MOB_` nuevo se agrega también a `EVENT_LABEL_BY_CODE` en
   `Rusertech_Auditoria\`.
 - Antes de cada commit de código se corre un agente auditor de solo lectura
   (diff + código + Room + base con SELECT); su informe acompaña al diff.
+
+## Auditoría continua
+
+Desde el 07/12/2026 rige `Desktop\Rusertech_Auditoria\PROMPT_AGENTE_AUDITORIA_CONTINUA.md`.
+En corto:
+
+- Cada cambio: implementar → `testDebugUnitTest assembleDebug` → auditores
+  (`.claude/agents/auditor-*`, en paralelo, según los archivos tocados) →
+  resolver → reauditar (máximo 3 rondas) → commit y push.
+- ❌ se corrige siempre; ⚠️ se corrige o lo acepta Gustavo en
+  `docs/DECISIONES.md`; 🟡 va a `docs/PENDIENTES.md` (misma lista en los dos
+  repos).
+- Reporte por cambio en `Rusertech_Auditoria\auditorias\AAAA-MM-DD_<tema>.md`
+  (con el anexo de cada auditor) y `ESTADO_PARA_AUDITOR_EXTERNO.md` al día. El
+  commit cita el reporte.
+- Sin ❌ abiertos se pushea sin esperar al auditor externo, salvo sus gates:
+  SQL a aplicar, F3/F4/F5 y la rotación de claves de F7, el primer APK a un
+  cliente, cambios de toolchain o dependencias, aceptar un ⚠️ de seguridad o
+  de pérdida de datos, y la mudanza al servidor propio.
 
 ## Comandos (PowerShell, desde la carpeta del repo)
 
