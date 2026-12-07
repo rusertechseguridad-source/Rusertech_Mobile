@@ -95,8 +95,11 @@ class EventRepository @Inject constructor(
         } else {
             val lastKnown = locationDao.getMostRecent()
             if (lastKnown != null) {
-                // Última posición conocida + marca de posición vieja.
-                val ageSeconds = (System.currentTimeMillis() - lastKnown.timestamp) / 1000
+                // Última posición conocida + marca de posición vieja. La
+                // antigüedad se mide desde el fix GPS, no desde la fila: un
+                // heartbeat se guarda con la hora de emisión y reutiliza un
+                // fix anterior.
+                val ageSeconds = (System.currentTimeMillis() - lastKnown.fixTimeMs()) / 1000
                 entity = EventEntity(
                     type = type.code,
                     latitude = lastKnown.latitude,

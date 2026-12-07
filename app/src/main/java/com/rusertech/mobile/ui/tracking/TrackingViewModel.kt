@@ -140,7 +140,8 @@ class TrackingViewModel @Inject constructor(
             // posición conocida (staleLocation) o encola hasta el primer fix.
             // B6: el detalle (p. ej. lugar de la parada sanitaria) viaja en
             // metadata — el diccionario de códigos MOB_ no crece.
-            val location = lastLocation.value
+            // A1: fix reciente o null (el evento sale como posición vieja).
+            val location = TrackingService.freshLocation()
             eventRepository.createEvent(
                 type = newState.transitionEvent,
                 identity = identity,

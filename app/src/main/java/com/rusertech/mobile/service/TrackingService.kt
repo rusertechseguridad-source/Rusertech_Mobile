@@ -11,6 +11,7 @@ import android.location.Location
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import com.rusertech.mobile.MainActivity
@@ -146,7 +147,40 @@ class TrackingService : Service() {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
         private val _lastLocation = MutableStateFlow<Location?>(null)
+        // Último fix recibido, para la pantalla (mapa, velocidad, precisión).
+        // Para la posición de un evento se usa freshLocation(): este valor se
+        // conserva aunque el GPS deje de dar fixes.
         val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
+
+        // A1: antigüedad máxima de un fix para presentarlo como posición
+        // actual en un evento manual (SOS, cambio de estado, checkpoint). Más
+        // viejo, el evento sale con la última posición guardada y la marca
+        // staleLocation con su antigüedad (política de EventRepository).
+        const val FRESH_FIX_MAX_AGE_MS = 120_000L
+
+        /**
+         * Último fix, si tiene a lo sumo [maxAgeMs] de antigüedad; null si es
+         * más viejo o si no hay. La edad se mide con el reloj monotónico del
+         * sistema (elapsedRealtimeNanos), no con el reloj del teléfono, que
+         * se puede cambiar a mano.
+         */
+        fun freshLocation(maxAgeMs: Long = FRESH_FIX_MAX_AGE_MS): Location? {
+            val location = _lastLocation.value ?: return null
+            val fresh = isFixFresh(location.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos(), maxAgeMs)
+            return if (fresh) location else null
+        }
+
+        /**
+         * true si el fix tomado en [fixElapsedNs] tiene a lo sumo [maxAgeMs]
+         * de antigüedad en [nowElapsedNs] (ambos del reloj monotónico). Un
+         * fix sin ese instante (0) o posterior a "ahora" no se considera
+         * actual: ante la duda, el evento sale marcado como posición vieja.
+         */
+        internal fun isFixFresh(fixElapsedNs: Long, nowElapsedNs: Long, maxAgeMs: Long): Boolean {
+            if (fixElapsedNs <= 0L) return false
+            val ageNs = nowElapsedNs - fixElapsedNs
+            return ageNs in 0L..(maxAgeMs * 1_000_000L)
+        }
         // Sección 10.1: true cuando el backend respondió 403 (acceso revocado a propósito)
         private val _accessRevoked = MutableStateFlow(false)
         val accessRevoked: StateFlow<Boolean> = _accessRevoked.asStateFlow()
@@ -588,7 +622,8 @@ class TrackingService : Service() {
                 timestamp = now,
                 tripId = tripId,
                 isHeartbeat = true,
-                fixAgeSeconds = (now - lastKnown.timestamp) / 1000
+                // Desde el fix GPS: la fila puede ser un heartbeat anterior.
+                fixAgeSeconds = (now - lastKnown.fixTimeMs()) / 1000
             )
         }
         locationRepository.saveLocation(id, point)

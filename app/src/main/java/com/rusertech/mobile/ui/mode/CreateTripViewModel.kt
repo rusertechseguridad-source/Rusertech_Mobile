@@ -102,7 +102,8 @@ class CreateTripViewModel @Inject constructor(
                 // la transición se hace visible con su evento MOB_RESUME —
                 // sin evento, el dashboard vería el salto de estado sin causa.
                 if (previousState?.isDeclaredStop == true) {
-                    val location = TrackingService.lastLocation.value
+                    // A1: fix reciente o null (el evento sale como posición vieja).
+                    val location = TrackingService.freshLocation()
                     eventRepository.createEvent(
                         type = EventType.RESUME,
                         identity = identity,

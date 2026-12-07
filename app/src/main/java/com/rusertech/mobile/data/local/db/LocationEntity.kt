@@ -26,4 +26,13 @@ data class LocationEntity(
     val isHeartbeat: Boolean = false,
     // Antigüedad del fix reutilizado al momento de emitir el heartbeat.
     val fixAgeSeconds: Long? = null
-)
+) {
+    /**
+     * Instante del fix GPS de esta posición (ms UTC). En un punto normal es
+     * [timestamp]. Un heartbeat lleva [timestamp] = hora de emisión y
+     * reutiliza un fix anterior: su fix es [fixAgeSeconds] más viejo. Es la
+     * base de la antigüedad que se informa como staleAgeSeconds.
+     */
+    fun fixTimeMs(): Long =
+        if (isHeartbeat && fixAgeSeconds != null) timestamp - fixAgeSeconds * 1000 else timestamp
+}

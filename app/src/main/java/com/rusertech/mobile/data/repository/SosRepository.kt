@@ -2,6 +2,7 @@ package com.rusertech.mobile.data.repository
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -23,8 +24,8 @@ import javax.inject.Singleton
 /**
  * Disparo del pedido de ayuda (MOB_SOS). Único punto de entrada para todas las
  * pantallas que muestran el botón de pánico, así el evento sale siempre con la
- * misma forma: posición del último fix (o la política de posición de
- * [EventRepository]), viaje activo, batería y estado de red.
+ * misma forma: posición del último fix si es reciente (si no, la política de
+ * posición de [EventRepository]), viaje activo, batería y estado de red.
  *
  * Modo silencioso: sin vibración. Lo usa el perfil de custodia, donde el
  * teléfono no puede delatar que se pidió ayuda.
@@ -70,7 +71,25 @@ class SosRepository @Inject constructor(
                 saved.complete(Result.NO_IDENTITY)
                 return@launch
             }
-            val location = TrackingService.lastLocation.value
+            // A2: si este conductor ya disparó un SOS hace menos de
+            // SOS_REPEAT_WINDOW_MS, la nueva pulsación no crea otro evento (ni
+            // otro aviso al operador): confirma con el resultado del anterior.
+            // Si ese SOS anterior no se pudo guardar, esta pulsación lo
+            // intenta de nuevo.
+            val key = "${identity.documentId}|${identity.plate}"
+            while (true) {
+                val previous = claimOrReuse(key, saved) ?: break
+                val result = previous.await()
+                if (result != Result.FAILED) {
+                    if (!silent) vibrate()
+                    saved.complete(result)
+                    return@launch
+                }
+            }
+            // A1: solo un fix reciente cuenta como posición actual. Sin él,
+            // EventRepository usa el último punto guardado y marca el evento
+            // con staleLocation y su antigüedad.
+            val location = TrackingService.freshLocation()
             val online = networkUtil.isOnline()
             eventRepository.createEvent(
                 EventType.SOS, identity, location?.latitude, location?.longitude,
@@ -98,10 +117,44 @@ class SosRepository @Inject constructor(
         job.invokeOnCompletion { cause ->
             if (!saved.isCompleted) {
                 Log.e("SosRepository", "El SOS no se pudo guardar", cause)
+                // Un SOS que no se guardó no frena al siguiente intento. Se
+                // libera antes de completar: quien espera este resultado y
+                // vuelve a intentar encuentra el lugar libre.
+                synchronized(this) { if (recent?.result === saved) recent = null }
                 saved.complete(Result.FAILED)
             }
         }
         return saved.await()
+    }
+
+    /** Último SOS disparado: conductor, instante (reloj monotónico) y resultado. */
+    private class RecentSos(val key: String, val atMs: Long, val result: CompletableDeferred<Result>)
+
+    private var recent: RecentSos? = null  // protegido por synchronized(this)
+
+    /**
+     * Devuelve el resultado del SOS anterior si es del mismo conductor y de
+     * hace menos de [SOS_REPEAT_WINDOW_MS]. Si no, registra [saved] como el
+     * SOS vigente y devuelve null: hay que crear el evento.
+     */
+    private fun claimOrReuse(key: String, saved: CompletableDeferred<Result>): CompletableDeferred<Result>? =
+        synchronized(this) {
+            val now = SystemClock.elapsedRealtime()
+            val last = recent
+            if (last != null && last.key == key && now - last.atMs < SOS_REPEAT_WINDOW_MS) {
+                last.result
+            } else {
+                recent = RecentSos(key, now, saved)
+                null
+            }
+        }
+
+    private companion object {
+        // A2: un conductor en pánico aprieta varias veces; cada SOS genera un
+        // aviso al operador. La ventana cuenta desde la pulsación que creó el
+        // SOS vigente y no se estira con las siguientes: pasado ese tiempo,
+        // una pulsación nueva es un SOS nuevo.
+        const val SOS_REPEAT_WINDOW_MS = 30_000L
     }
 
     private fun vibrate() {

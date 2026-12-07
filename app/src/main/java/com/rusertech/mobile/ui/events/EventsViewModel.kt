@@ -45,7 +45,8 @@ class EventsViewModel @Inject constructor(
             // última posición conocida (staleLocation) o encolar hasta el primer fix.
             // B6: el detalle (categoría de incidente, tipo de checkpoint) va en
             // metadata — el diccionario MOB_ no crece.
-            val location = TrackingService.lastLocation.value
+            // A1: fix reciente o null (el evento sale como posición vieja).
+            val location = TrackingService.freshLocation()
             eventRepository.createEvent(type, identity, location?.latitude, location?.longitude,
                 metadata = metadata, tripId = currentTripId())
             _feedback.value = type.displayName; delay(3000); _feedback.value = null
