@@ -81,6 +81,10 @@ class TrackingViewModel @Inject constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    /** true mientras haya un SOS guardado esperando su primer fix de GPS. */
+    val sosAwaitingFix = eventRepository.observeSosAwaitingFix()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     // Confirmación breve en el botón de pánico de la pantalla principal.
     private val _sosResult = MutableStateFlow<SosRepository.Result?>(null)
     val sosResult = _sosResult.asStateFlow()
@@ -110,7 +114,15 @@ class TrackingViewModel @Inject constructor(
 
     /** Ver [SosRepository.retryQueuedSos]. */
     fun retryQueuedSos() {
-        viewModelScope.launch { sosRepository.retryQueuedSos() }
+        viewModelScope.launch {
+            sosRepository.retryQueuedSos()
+            // Un evento que quedó sin enviar (por ejemplo, el trabajo único
+            // se rindió tras una caída larga del servidor) vuelve a agendarse
+            // al volver a la app. KEEP: no pisa uno que ya esté en curso.
+            if (eventRepository.hasUnsentEvents()) {
+                com.rusertech.mobile.data.remote.sync.SyncScheduler.enqueueSyncNow(context)
+            }
+        }
     }
 
     fun startTracking() {

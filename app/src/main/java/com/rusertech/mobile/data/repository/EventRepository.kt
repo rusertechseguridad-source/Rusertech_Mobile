@@ -7,6 +7,7 @@ import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.HubRawPayload
 import com.rusertech.mobile.data.remote.api.TrackingApi
+import com.rusertech.mobile.data.remote.sync.SyncScheduler
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.service.TrackingService
@@ -14,6 +15,10 @@ import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 // OJO: jsonObject es una extensión del subpaquete .json — el comodín
 // kotlinx.serialization.* NO la cubre (familia de bugs de imports).
 import kotlinx.serialization.json.Json
@@ -143,8 +148,17 @@ class EventRepository @Inject constructor(
 
         val id = dao.insert(entity)
         onSaved?.invoke(position)
-        if (networkUtil.isOnline() && identity.apiKey.isNotBlank()) {
-            tryImmediateSend(identity, entity.copy(id = id))
+        if (identity.apiKey.isNotBlank()) {
+            // P-13: se agenda ANTES del envío inmediato. Si el proceso muere
+            // con el envío colgado (mala señal, hasta ~90 s), el evento sale
+            // igual apenas haya red. Si el envío sale, el trabajo no encuentra
+            // nada pendiente (el servidor descarta un eventual duplicado).
+            SyncScheduler.enqueueSyncNow(context, urgent = type == EventType.SOS)
+            val sent = networkUtil.isOnline() && tryImmediateSend(identity, entity.copy(id = id))
+            // Si este envío salió, la red y el servidor andan: lo que quedó en
+            // cola de antes (por ejemplo, un SOS que esperaba el próximo
+            // reintento) sale ya, sin esperar el backoff.
+            if (sent && hasUnsentEvents()) SyncScheduler.enqueueSyncNow(context, urgent = true)
         }
         return id
     }
@@ -161,19 +175,46 @@ class EventRepository @Inject constructor(
         if (hasAwaitingFix != true) return
 
         val resolved = dao.resolveAwaitingFix(latitude, longitude)
-        hasAwaitingFix = false
-        if (resolved > 0 && networkUtil.isOnline() && identity.apiKey.isNotBlank()) {
-            syncPending(identity)
+        // Desconocido: el próximo fix vuelve a mirar la base. Escribir false
+        // acá podría pisar el true de un evento encolado en este instante.
+        hasAwaitingFix = null
+        if (resolved > 0 && identity.apiKey.isNotBlank()) {
+            // P-25: el SyncWorker periódico puede no existir (seguimiento
+            // nunca iniciado en esta sesión) y tarda hasta 15 min. Se agenda
+            // antes de enviar, por si el proceso muere durante el envío.
+            // Urgente: lo que espera un fix es casi siempre un SOS.
+            SyncScheduler.enqueueSyncNow(context, urgent = true)
+            // Si otro envío tiene el candado, no se espera acá (este camino
+            // lo llama el servicio por cada fix): el trabajo único lo cubre.
+            if (networkUtil.isOnline() && !syncMutex.isLocked) syncPending(identity)
         }
     }
+
+    /** true si quedan eventos listos para enviar (con posición) sin enviar. */
+    suspend fun hasUnsentEvents(): Boolean = dao.getUnsynced(1).isNotEmpty()
 
     /** true si hay eventos guardados que esperan su primer fix de GPS. */
     suspend fun hasAwaitingFix(): Boolean = dao.countAwaitingFix() > 0
 
+    /** true si hay un SOS guardado que espera su primer fix de GPS. */
+    suspend fun hasAwaitingSos(): Boolean = dao.countAwaitingSos() > 0
+
+    /** Ídem, observable. */
+    fun observeSosAwaitingFix(): Flow<Boolean> = dao.observeAwaitingSos().map { it > 0 }
+
+    // Un envío de la cola a la vez (SyncWorker periódico, trabajo único,
+    // pulsación del SOS): sin esto, dos llamadas simultáneas suben el mismo
+    // lote dos veces. El servidor descarta el duplicado, pero se paga en datos.
+    private val syncMutex = Mutex()
+
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
-        if (identity.apiKey.isBlank()) return@runCatching 0
+        syncMutex.withLock { syncBatch(identity) }
+    }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun syncBatch(identity: UserIdentity): Int {
+        if (identity.apiKey.isBlank()) return 0
         val pending = dao.getUnsynced(30)
-        if (pending.isEmpty()) return@runCatching 0
+        if (pending.isEmpty()) return 0
 
         // Enviar cada evento como un punto de telemetría con Code
         val driverState = prefs.driverStateSnapshot()
@@ -191,22 +232,61 @@ class EventRepository @Inject constructor(
                     "Lote de ${pending.size} eventos DESCARTADO por 422 (payload inválido para el backend). No se reintenta (§3.1)."
                 )
             }
-            else -> response.errorBody()?.close()
+            // Error del servidor, 401 o 429: el Result sale en failure para
+            // que el SyncWorker reintente con backoff (mismo criterio que la
+            // cola de puntos). Sin esto, el trabajo único de un SOS diferido
+            // terminaba en success y el SOS quedaba sin enviar.
+            // 403: clave revocada por el operador. No tiene sentido
+            // reintentar; el AuthInterceptor ya avisó para detener el
+            // seguimiento.
+            response.code() == 403 -> {
+                response.errorBody()?.close()
+                throw AccessRevokedException()
+            }
+            else -> {
+                response.errorBody()?.close()
+                throw IllegalStateException("Sync de eventos falló con HTTP ${response.code()}")
+            }
         }
         dao.purgeSynced(System.currentTimeMillis() - 7 * 86_400_000L)
-        pending.size
+        return pending.size
     }
 
     fun getRecent(): Flow<List<EventEntity>> = dao.getRecent()
     fun getUnsyncedCount(): Flow<Int> = dao.getUnsyncedCount()
 
-    private suspend fun tryImmediateSend(identity: UserIdentity, entity: EventEntity) {
+    /**
+     * true si el evento quedó enviado. Toma el mismo candado que la
+     * sincronización, para que el trabajo único agendado antes de este envío
+     * no suba el mismo evento otra vez, pero nunca lo espera:
+     * - un SOS sale igual sin candado (el servidor descarta un duplicado);
+     * - cualquier otro evento, con el candado ocupado, queda para el trabajo
+     *   único ya agendado. Así el servicio no se frena detrás de un envío
+     *   lento con mala señal.
+     */
+    private suspend fun tryImmediateSend(identity: UserIdentity, entity: EventEntity): Boolean {
+        if (syncMutex.tryLock()) {
+            try {
+                return sendOne(identity, entity)
+            } finally {
+                syncMutex.unlock()
+            }
+        }
+        return if (entity.type == EventType.SOS.code) sendOne(identity, entity) else false
+    }
+
+    private suspend fun sendOne(identity: UserIdentity, entity: EventEntity): Boolean =
         try {
             val driverState = prefs.driverStateSnapshot()
             val resp = api.ingest(identity.apiKey, entity.toHubPayload(identity, driverState))
-            if (resp.isSuccessful) dao.markSynced(listOf(entity.id))
-        } catch (_: Exception) { /* WorkManager reintentará */ }
-    }
+            if (resp.isSuccessful) dao.markSynced(listOf(entity.id)) else resp.errorBody()?.close()
+            resp.isSuccessful
+        } catch (_: Exception) {
+            false // lo reintenta la sincronización
+        }
+
+    /** La API respondió 403 al sincronizar: la clave fue revocada. */
+    class AccessRevokedException : IllegalStateException("Clave revocada (HTTP 403)")
 
     /** Con qué posición quedó guardado un evento manual. */
     enum class SavedPosition {

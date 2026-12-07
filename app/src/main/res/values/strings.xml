@@ -34,7 +34,6 @@
     <string name="tracking_status_pending">Pendientes</string>
     <string name="events_title">Eventos</string>
     <string name="events_sos">SOS — Pedido de ayuda</string>
-    <string name="events_sos_sent">SOS enviado</string>
     <string name="events_communication">Solicitar contacto</string>
     <string name="events_checkpoint">Checkpoint</string>
     <string name="events_incident">Incidente</string>

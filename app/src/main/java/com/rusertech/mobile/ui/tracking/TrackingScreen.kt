@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.rusertech.mobile.R
 import com.rusertech.mobile.domain.model.DriverState
 import com.rusertech.mobile.ui.common.SosHoldButton
@@ -41,6 +42,15 @@ import com.rusertech.mobile.ui.common.sosButtonText
 import com.rusertech.mobile.ui.common.sosHintIsWarning
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.util.BatteryUtil
+
+/** P-26: cada cuánto se vuelve a pedir el fix único para un SOS en cola (app en pantalla). */
+private const val SOS_FIX_RETRY_MS = 150_000L
+
+/** P-26: tope de la pantalla encendida mientras un SOS espera el GPS. */
+private const val SOS_KEEP_SCREEN_ON_MAX_MS = 15 * 60_000L
+
+/** P-26: batería mínima (%) para mantener la pantalla encendida sin cargador. */
+private const val SOS_KEEP_SCREEN_ON_MIN_BATTERY = 20
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,6 +129,52 @@ fun TrackingScreen(
     // de ubicación apagada lo lleva a Ajustes).
     LaunchedEffect(locationEnabled) {
         if (locationEnabled) viewModel.retryQueuedSos()
+    }
+    // P-26: un SOS en cola sin GPS con el seguimiento detenido solo se libera
+    // con el fix único, que necesita la app en pantalla. Mientras tanto la
+    // pantalla no se apaga sola, con condiciones para no agotar la batería
+    // que mantiene vivo el aviso:
+    // - solo esta pantalla y con la ubicación del teléfono activada y el
+    //   permiso de ubicación precisa (sin ellos el fix no puede llegar);
+    // - con más de SOS_KEEP_SCREEN_ON_MIN_BATTERY % de batería o cargando;
+    // - como máximo SOS_KEEP_SCREEN_ON_MAX_MS. Pasado el tope la pantalla se
+    //   apaga como siempre y el reintento sigue al volver a la app.
+    val sosAwaitingFix by viewModel.sosAwaitingFix.collectAsStateWithLifecycle()
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    val wantScreenOn = sosAwaitingFix && !isTracking && locationEnabled
+    var screenOnAllowed by remember { mutableStateOf(false) }
+    LaunchedEffect(wantScreenOn) {
+        screenOnAllowed = false
+        if (!wantScreenOn) return@LaunchedEffect
+        val fine = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val charging = runCatching {
+            context.getSystemService(android.os.BatteryManager::class.java).isCharging
+        }.getOrDefault(false)
+        val level = BatteryUtil.getLevel(context)
+        val batteryOk = charging || level < 0 || level > SOS_KEEP_SCREEN_ON_MIN_BATTERY
+        if (!fine || !batteryOk) return@LaunchedEffect
+        screenOnAllowed = true
+        kotlinx.coroutines.delay(SOS_KEEP_SCREEN_ON_MAX_MS)
+        screenOnAllowed = false
+    }
+    val keepScreenOn = wantScreenOn && screenOnAllowed
+    DisposableEffect(rootView, keepScreenOn) {
+        rootView.keepScreenOn = keepScreenOn
+        onDispose { rootView.keepScreenOn = false }
+    }
+    // P-26: con la app abierta sin interrupción, el fix único se vuelve a
+    // pedir cada SOS_FIX_RETRY_MS (más que los 2 min que dura cada pedido).
+    // Solo con la pantalla visible; sin SOS en cola, cada vuelta es una
+    // consulta a Room y nada más.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                kotlinx.coroutines.delay(SOS_FIX_RETRY_MS)
+                viewModel.retryQueuedSos()
+            }
+        }
     }
     var showBgDialog by remember { mutableStateOf(false) }
     var bgDialogShown by rememberSaveable { mutableStateOf(false) }
@@ -737,15 +793,24 @@ fun TrackingScreen(
         // (Finalizar / Detener), este va delineado en rojo y no relleno, para
         // que no se confunda con el SOS.
         Row(Modifier.fillMaxWidth().height(60.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Pasada la confirmación, un SOS que sigue esperando el GPS se
+            // sigue mostrando "En cola · sin GPS": el botón no vuelve a
+            // reposo como si ya hubiera salido.
+            val shownSos = sosResult
+                ?: if (sosAwaitingFix) com.rusertech.mobile.data.repository.SosRepository.Result.QUEUED_NO_POSITION else null
             val (sosLabel, sosHint) = sosButtonText(
-                sosResult, stringResource(R.string.sos_short), stringResource(R.string.sos_hold_short)
+                shownSos, stringResource(R.string.sos_short), stringResource(R.string.sos_hold_short)
             )
             SosHoldButton(
                 label = sosLabel,
                 hint = sosHint,
                 onTrigger = { viewModel.fireSos() },
                 modifier = Modifier.width(116.dp).fillMaxHeight(),
-                hintWarning = sosHintIsWarning(sosResult)
+                // Los textos de confirmación ("Guardado") van un punto más
+                // chicos: con la fuente grande del sistema tienen que entrar
+                // en los 116 dp.
+                labelSize = if (shownSos == null) 20.sp else 18.sp,
+                hintWarning = sosHintIsWarning(shownSos)
             )
             val endMode = !accessRevoked && isTracking
             Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(14.dp))

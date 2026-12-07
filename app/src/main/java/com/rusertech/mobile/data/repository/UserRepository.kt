@@ -2,12 +2,14 @@ package com.rusertech.mobile.data.repository
 
 import android.content.Context
 import androidx.work.WorkManager
+import com.rusertech.mobile.BuildConfig
 import com.rusertech.mobile.data.local.db.AttachmentDao
 import com.rusertech.mobile.data.local.db.EventDao
 import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.AuthApi
 import com.rusertech.mobile.data.remote.api.LoginRequest
+import com.rusertech.mobile.data.remote.sync.SyncScheduler
 import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -129,10 +131,12 @@ class UserRepository @Inject constructor(
                 runCatching { attachmentRepository.syncPending(identity) }
             }
         }
-        // Si aun así quedó sin cerrar, dejarlo gritado en el log: el operador
-        // lo cierra por SQL durante el piloto.
+        // Si aun así quedó sin cerrar, dejarlo en el log: el operador lo
+        // cierra desde la base. El id del viaje solo se escribe en debug: los
+        // logs de release no llevan datos de la sesión (P-9).
         prefs.pendingTripCloseSnapshot()?.let { tripId ->
-            android.util.Log.e(TAG, "Logout con viaje SIN CERRAR en el backend: tripId=$tripId — cerrarlo por SQL (update trips set status='completed', actual_end=now(), driver_state=null where id='$tripId')")
+            android.util.Log.e(TAG, "Logout con un viaje sin cerrar en el backend")
+            if (BuildConfig.DEBUG) android.util.Log.d(TAG, "Viaje sin cerrar: tripId=$tripId")
         }
 
         // 2) Purga total: filas + archivos de foto locales.
@@ -151,6 +155,7 @@ class UserRepository @Inject constructor(
         // 3) Sin identidad no hay nada que sincronizar.
         val wm = WorkManager.getInstance(context)
         wm.cancelUniqueWork("rusertech_sync")
+        wm.cancelUniqueWork(SyncScheduler.SYNC_NOW_WORK)
         wm.cancelUniqueWork("rusertech_attachment_sync")
 
         prefs.clear()

@@ -23,8 +23,13 @@ interface LocationDao {
     @Query("SELECT COUNT(*) FROM pending_locations WHERE isSynced = 0")
     fun getUnsyncedCount(): Flow<Int>
 
-    /** Última posición conocida (para eventos emitidos sin fix de GPS). */
-    @Query("SELECT * FROM pending_locations ORDER BY timestamp DESC LIMIT 1")
+    /**
+     * Última posición conocida (para eventos emitidos sin fix de GPS). Por
+     * orden de guardado (id autoincremental), no por timestamp: los puntos
+     * llevan la hora GPS y los heartbeats la del teléfono, y mezclarlas puede
+     * elegir una fila que no es la última (P-10).
+     */
+    @Query("SELECT * FROM pending_locations ORDER BY id DESC LIMIT 1")
     suspend fun getMostRecent(): LocationEntity?
 
     /** FIX-7: purga total en logout — los puntos no llevan identidad propia. */

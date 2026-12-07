@@ -81,6 +81,7 @@ class SosRepository @Inject constructor(
     // Un solo empuje de la cola y un solo pedido de fix a la vez, aunque el
     // conductor apriete muchas veces seguidas.
     private val reconfirmSyncRunning = AtomicBoolean(false)
+    private val reconfirmSyncRerun = AtomicBoolean(false)
     private val oneShotFixRunning = AtomicBoolean(false)
 
     /**
@@ -179,21 +180,41 @@ class SosRepository @Inject constructor(
      * descarta los duplicados, así que reenviar es seguro. El texto refleja la
      * red de ahora, no la del primer toque.
      */
-    private fun reconfirm(previous: Result, identity: UserIdentity): Result {
+    private suspend fun reconfirm(previous: Result, identity: UserIdentity): Result {
         val online = networkUtil.isOnline()
-        if (online && reconfirmSyncRunning.compareAndSet(false, true)) {
-            appScope.launch {
-                try {
-                    eventRepository.syncPending(identity)
-                } finally {
-                    reconfirmSyncRunning.set(false)
-                }
-            }
-        }
-        if (previous == Result.QUEUED_NO_POSITION) requestFixForQueuedSos(identity)
+        if (online) pushQueue(identity)
+        // P-17: el SOS que estaba en cola sin GPS pudo haber recibido ya su
+        // posición (fix único o seguimiento): entonces ya no está en cola.
+        // Se mira solo el SOS, no otros eventos que esperen posición.
+        val stillQueued = previous == Result.QUEUED_NO_POSITION && eventRepository.hasAwaitingSos()
+        if (stillQueued) requestFixForQueuedSos(identity)
         return when (previous) {
             Result.SAVED, Result.SAVED_OFFLINE -> if (online) Result.SAVED else Result.SAVED_OFFLINE
+            Result.QUEUED_NO_POSITION ->
+                if (stillQueued) previous else if (online) Result.SAVED else Result.SAVED_OFFLINE
             else -> previous
+        }
+    }
+
+    /**
+     * Empuja la cola de eventos, una sincronización a la vez. Un pedido que
+     * llega mientras otra corre no se pierde (P-20): queda marcado y la
+     * sincronización vuelve a correr al terminar, así incluye lo guardado
+     * después de que empezó.
+     */
+    private fun pushQueue(identity: UserIdentity) {
+        reconfirmSyncRerun.set(true)
+        if (!reconfirmSyncRunning.compareAndSet(false, true)) return
+        appScope.launch {
+            try {
+                while (reconfirmSyncRerun.getAndSet(false)) {
+                    eventRepository.syncPending(identity)
+                }
+            } finally {
+                reconfirmSyncRunning.set(false)
+            }
+            // Un pedido que llegó entre la última vuelta y la liberación.
+            if (reconfirmSyncRerun.get()) pushQueue(identity)
         }
     }
 

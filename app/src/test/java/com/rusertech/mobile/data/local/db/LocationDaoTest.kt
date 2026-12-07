@@ -36,6 +36,16 @@ class LocationDaoTest {
         assertTrue(dao.getUnsynced().isEmpty())
     }
 
+    /** P-10: la última fila guardada, aunque su timestamp sea anterior (reloj del teléfono atrasado). */
+    @Test fun getMostRecentUsesInsertionOrder() = runTest {
+        val t = 1_700_000_000_000L
+        dao.insert(LocationEntity(latitude = -34.60, longitude = -58.38, accuracy = 10f,
+            speed = 0f, heading = 0f, altitude = 0.0, battery = 80, timestamp = t))
+        dao.insert(LocationEntity(latitude = -34.61, longitude = -58.39, accuracy = 10f,
+            speed = 0f, heading = 0f, altitude = 0.0, battery = 80, timestamp = t - 60_000L))
+        assertEquals(-34.61, dao.getMostRecent()!!.latitude, 0.0)
+    }
+
     @Test fun unsyncedCountFlow() = runTest {
         dao.insert(LocationEntity(latitude = 0.0, longitude = 0.0, accuracy = 10f,
             speed = 0f, heading = 0f, altitude = 0.0, battery = 100, timestamp = System.currentTimeMillis()))

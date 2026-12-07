@@ -24,6 +24,14 @@ interface EventDao {
     @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1")
     suspend fun countAwaitingFix(): Int
 
+    /** SOS guardados que esperan su primer fix (P-17: el estado del botón mira solo el SOS). */
+    @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1 AND type = 'MOB_SOS'")
+    suspend fun countAwaitingSos(): Int
+
+    /** Ídem, observable: la pantalla principal se mantiene encendida mientras haya alguno. */
+    @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1 AND type = 'MOB_SOS'")
+    fun observeAwaitingSos(): Flow<Int>
+
     /**
      * Completa con el primer fix real las coordenadas de los eventos que se
      * crearon sin ninguna posición disponible, y los libera para el sync.

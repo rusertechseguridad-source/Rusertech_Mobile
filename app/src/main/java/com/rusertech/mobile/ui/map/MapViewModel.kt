@@ -168,7 +168,8 @@ class MapViewModel @Inject constructor(
                 val results = mapApi.searchNominatim(query = query)
                 _searchResults.value = results
             } catch (e: Exception) {
-                android.util.Log.e(TAG, "Búsqueda de dirección falló: \"$query\"", e)
+                // Sin la dirección buscada: los logs de release no llevan datos del conductor (P-9).
+                android.util.Log.e(TAG, "Búsqueda de dirección falló", e)
                 _mapError.value = mapErrorMessage(e, "buscar la dirección")
             } finally {
                 _isLoading.value = false

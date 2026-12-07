@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -21,10 +22,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,6 +39,9 @@ import kotlinx.coroutines.delay
 
 /** Tiempo que hay que mantener presionado el botón de pánico para dispararlo. */
 const val SOS_HOLD_MS = 1_000L
+
+/** Escala de fuente máxima del texto dentro del botón de pánico. */
+private const val SOS_MAX_FONT_SCALE = 1.3f
 
 /**
  * true si el texto chico del botón es una advertencia que el conductor tiene
@@ -123,15 +130,34 @@ fun SosHoldButton(
         // Relleno progresivo claro sobre el rojo pleno: el conductor ve que el
         // disparo está en curso.
         Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color.White.copy(alpha = 0.35f)))
-        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, fontSize = labelSize, fontWeight = FontWeight.Bold, color = Color.White)
-            if (hint != null) {
-                // Una advertencia (posición vieja, en cola sin GPS) se lee de
-                // un vistazo: blanco pleno, en negrita y un punto más grande.
-                if (hintWarning) {
-                    Text(hint, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                } else {
-                    Text(hint, fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f))
+        // El botón tiene alto fijo: con la fuente del sistema muy grande, el
+        // texto de la confirmación se cortaría. La escala se limita a
+        // SOS_MAX_FONT_SCALE solo dentro del botón.
+        val density = LocalDensity.current
+        CompositionLocalProvider(
+            LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(SOS_MAX_FONT_SCALE))
+        ) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                // Una sola línea cada uno: con la fuente grande, una palabra
+                // partida empujaría la advertencia fuera del botón.
+                Text(
+                    label, fontSize = labelSize, fontWeight = FontWeight.Bold, color = Color.White,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (hint != null) {
+                    // Una advertencia (posición vieja, en cola sin GPS) se lee de
+                    // un vistazo: blanco pleno, en negrita y un punto más grande.
+                    if (hintWarning) {
+                        Text(
+                            hint, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            hint, fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

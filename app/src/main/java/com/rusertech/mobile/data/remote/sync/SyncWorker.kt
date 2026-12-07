@@ -21,7 +21,17 @@ class SyncWorker @AssistedInject constructor(
     private val tripRepository: TripRepository,
     private val userPreferences: UserPreferences
 ) : CoroutineWorker(appContext, params) {
-    companion object { private const val TAG = "SyncWorker" }
+    companion object {
+        private const val TAG = "SyncWorker"
+        private const val MAX_EVENT_ROUNDS = 5
+    }
+
+    /** El trabajo único (un SOS diferido) insiste más que el periódico. */
+    private fun retryOrFail(): Result {
+        val maxAttempts =
+            if (SyncScheduler.SYNC_NOW_WORK in tags) SyncScheduler.SYNC_NOW_MAX_ATTEMPTS else 5
+        return if (runAttemptCount < maxAttempts) Result.retry() else Result.failure()
+    }
 
     override suspend fun doWork(): Result {
         val identity = userPreferences.snapshot() ?: return Result.failure()
@@ -29,16 +39,29 @@ class SyncWorker @AssistedInject constructor(
             // FIX-2: primero el cierre de viaje pendiente (si lo hay) — así los
             // puntos que siguen ya no llevan un tripId que debería estar cerrado.
             tripRepository.retryPendingTripClose(identity)
-            val events = eventRepository.syncPending(identity)
+            // Se repite mientras salgan eventos: incluye lo guardado durante
+            // el envío anterior y una cola de más de un lote (tope de vueltas).
+            var events = eventRepository.syncPending(identity)
+            var rounds = 1
+            while (events.getOrDefault(0) > 0 && rounds < MAX_EVENT_ROUNDS) {
+                events = eventRepository.syncPending(identity)
+                rounds++
+            }
             val locations = locationRepository.syncPending(identity)
             val total = events.getOrDefault(0) + locations.getOrDefault(0)
             Log.i(TAG, "Sync ok — $total items")
-            if (events.isFailure || locations.isFailure) {
-                if (runAttemptCount < 5) Result.retry() else Result.failure()
-            } else Result.success()
+            // Un evento guardado mientras este trabajo corría (KEEP no agenda
+            // otro) o uno que no salió: se reintenta con backoff.
+            val leftover = eventRepository.hasUnsentEvents()
+            when {
+                // Clave revocada: reintentar no sirve (403 ≠ 401).
+                events.exceptionOrNull() is EventRepository.AccessRevokedException -> Result.failure()
+                events.isFailure || locations.isFailure || leftover -> retryOrFail()
+                else -> Result.success()
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Sync error", e)
-            if (runAttemptCount < 5) Result.retry() else Result.failure()
+            retryOrFail()
         }
     }
 }
