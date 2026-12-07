@@ -2,7 +2,7 @@
 
 Relevado de los archivos de build y del código el 06/12/2026:
 
-- **App Android:** repo `Rusertech_Mobile`, commit `25acbb2`, versión 1.1.1 (versionCode 3).
+- **App Android:** repo `Rusertech_Mobile`, versión 1.1.2 (versionCode 4), sobre el código de `dcc4fc8`.
 - **Backend:** repo `Rusertech_Mobile_API`, commit `70a9d13`.
 
 ## Vista general

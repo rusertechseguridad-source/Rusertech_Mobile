@@ -25,7 +25,7 @@ tradicional. Offline-first. Backend: repo hermano `..\Rusertech_Mobile_API`
 (Next.js en Vercel) contra la base del SaaS.
 
 - Repo: `https://github.com/rusertechseguridad-source/Rusertech_Mobile` (rama `main`)
-- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.1.1 (3)
+- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.1.2 (4)
 - Backend: `BACKEND_BASE_URL = https://rusertechmobileapi.vercel.app/`
   (buildConfigField en `app/build.gradle.kts`)
 - Teléfono de pruebas: Redmi Note 8 (`ginkgo`, serie `15ee0514`), Android 11, MIUI.
@@ -45,24 +45,25 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
 
 ## Estado (07/12/2026)
 
-- En `origin/main` hasta `0eca4c1`. Commits locales **sin push**:
-  - `78716cb` y `c358b7b`: A1/A2, posición vieja visible en el SOS y en el
-    aviso, SOS repetido sin perder avisos, SOS primero en la sincronización
-    (toca `service/`);
-  - `25acbb2`: versión 1.1.1 (3);
-  - el commit de docs que le sigue.
-  Auditoría en `Rusertech_Auditoria\auditorias\` (A1, APK 1.1.1, F1) y estado
-  en `Rusertech_Auditoria\ESTADO_PARA_AUDITOR_EXTERNO.md`.
-- En el Redmi: APK 1.1.1 (3), SHA-256 `7D464E01…96403F7` (copia en
-  `Rusertech_Auditoria\evidencia\`). Abre sin errores; quedó en la pantalla de
-  activación. Login, seguimiento y SOS con este APK **no** se probaron.
+- A1/A2 (1.1.1) y los arreglos del SOS (`dcc4fc8`: el SOS sin enviar sale
+  apenas vuelve la red, "En cola" persistente, pantalla encendida con tope
+  mientras espera el GPS) están en `origin/main`. Versión 1.1.2 (4).
+  Auditorías en `Rusertech_Auditoria\auditorias\` (A1, APK 1.1.1, F1,
+  `2026-12-07_fixes_sos.md`) y estado en
+  `Rusertech_Auditoria\ESTADO_PARA_AUDITOR_EXTERNO.md`.
+- APK 1.1.2 (4) para el Redmi: SHA-256 `CACD8469…76CB4506` (copia en
+  `Rusertech_Auditoria\evidencia\`). Login, seguimiento y SOS con este APK
+  **no** se probaron.
+- Decisión pendiente (P-34): con el inicio automático de MIUI apagado y la
+  app cerrada por el sistema, un SOS guardado sin red sale recién al abrir la
+  app. Aceptarlo en `docs/DECISIONES.md` o corregirlo.
 - Rumbo decidido: API, base, fotos y correo pasan a un servidor físico propio
   (sin Vercel ni Supabase). Ver `docs/SERVIDOR_PROPIO.md` del repo de la API;
   para la app solo cambia `BACKEND_BASE_URL` (HTTPS) y un APK nuevo.
 
 ## Próximo, en orden
 
-1. Auditor externo sobre los commits locales y H3; después, push.
+1. Auditor externo: H3 y la decisión de P-34.
 2. Campo T1–T6 (planilla en `Rusertech_Auditoria\PLANILLA_CAMPO_T1_T6.md`)
    con el APK auditado, sumando un caso H3: parada sin declarar, el conductor
    se aleja caminando más de 50 m → tiene que salir `MOB_STOP` con
