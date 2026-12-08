@@ -45,6 +45,18 @@ interface EventDao {
     @Query("SELECT COUNT(*) FROM tracking_events WHERE isSynced = 0")
     fun getUnsyncedCount(): Flow<Int>
 
+    /**
+     * P-34: hora de creación del evento listo para enviar (con posición) más
+     * viejo que sigue sin salir; null si no hay ninguno. Los que esperan su
+     * primer fix no cuentan: esos no salen hasta tener posición.
+     */
+    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0")
+    fun observeOldestUnsentTimestamp(): Flow<Long?>
+
+    /** Ídem, lectura única. */
+    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0")
+    suspend fun getOldestUnsentTimestamp(): Long?
+
     @Query("DELETE FROM tracking_events WHERE isSynced = 1 AND timestamp < :before")
     suspend fun purgeSynced(before: Long)
 

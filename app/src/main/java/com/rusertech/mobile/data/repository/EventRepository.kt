@@ -202,6 +202,12 @@ class EventRepository @Inject constructor(
     /** Ídem, observable. */
     fun observeSosAwaitingFix(): Flow<Boolean> = dao.observeAwaitingSos().map { it > 0 }
 
+    /** P-34: creación del evento con posición más viejo sin enviar (null = ninguno). */
+    fun observeOldestUnsent(): Flow<Long?> = dao.observeOldestUnsentTimestamp()
+
+    /** Ídem, lectura única. */
+    suspend fun oldestUnsent(): Long? = dao.getOldestUnsentTimestamp()
+
     // Un envío de la cola a la vez (SyncWorker periódico, trabajo único,
     // pulsación del SOS): sin esto, dos llamadas simultáneas suben el mismo
     // lote dos veces. El servidor descarta el duplicado, pero se paga en datos.
@@ -221,7 +227,12 @@ class EventRepository @Inject constructor(
         val payloads = pending.map { it.toHubPayload(identity, driverState) }
         val response = api.ingestBatch(identity.apiKey, payloads)
         when {
-            response.isSuccessful -> dao.markSynced(pending.map { it.id })
+            response.isSuccessful -> {
+                // Antes de marcar: la pantalla pasa de "sin enviar" a "salió
+                // con demora" sin un instante intermedio sin aviso.
+                noteDeliverySuccess(pending)
+                dao.markSynced(pending.map { it.id })
+            }
             // I4 — regla §3.1: un 422 NO se reintenta (mismo criterio que
             // telemetría y fotos): cuarentena del lote para no trabar la cola.
             response.code() == 422 -> {
@@ -241,7 +252,13 @@ class EventRepository @Inject constructor(
             // seguimiento.
             response.code() == 403 -> {
                 response.errorBody()?.close()
+                prefs.setEventSyncAuthFailed(true)
                 throw AccessRevokedException()
+            }
+            response.code() == 401 -> {
+                response.errorBody()?.close()
+                prefs.setEventSyncAuthFailed(true)
+                throw IllegalStateException("Sync de eventos falló con HTTP 401")
             }
             else -> {
                 response.errorBody()?.close()
@@ -279,11 +296,57 @@ class EventRepository @Inject constructor(
         try {
             val driverState = prefs.driverStateSnapshot()
             val resp = api.ingest(identity.apiKey, entity.toHubPayload(identity, driverState))
-            if (resp.isSuccessful) dao.markSynced(listOf(entity.id)) else resp.errorBody()?.close()
+            if (resp.isSuccessful) {
+                noteDeliverySuccess(listOf(entity))
+                dao.markSynced(listOf(entity.id))
+            } else {
+                resp.errorBody()?.close()
+            }
             resp.isSuccessful
         } catch (_: Exception) {
             false // lo reintenta la sincronización
         }
+
+    /**
+     * P-34: con un envío exitoso (2xx), borra la marca de clave rechazada y
+     * anota una entrega atrasada. Corre justo antes de marcar los eventos
+     * como enviados y nunca lanza: si falla, el envío sigue contando como
+     * exitoso y los eventos se marcan igual.
+     */
+    private suspend fun noteDeliverySuccess(sent: List<EventEntity>) {
+        try {
+            prefs.setEventSyncAuthFailed(false)
+            noteLateDelivery(sent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("EventRepository", "No se pudo anotar el estado del envío (P-34)", e)
+        }
+    }
+
+    /**
+     * P-34: marca la entrega atrasada que prueba que el sistema cerró la app
+     * con algo pendiente. Se marca solo si, a la vez:
+     * - un evento enviado se creó antes de que arrancara este proceso y tiene
+     *   más de [UNSENT_STUCK_MS];
+     * - el proceso tiene menos de [LATE_DELIVERY_PROCESS_WINDOW_MS]: el envío
+     *   salió apenas arrancó, no cuando volvió la red más tarde;
+     * - la app está en pantalla: la abrió el conductor. Si el proceso lo
+     *   arrancó el sistema en segundo plano (WorkManager con el inicio
+     *   automático activo, o el servicio reiniciado), el ajuste funciona.
+     */
+    private suspend fun noteLateDelivery(sent: List<EventEntity>) {
+        val now = System.currentTimeMillis()
+        val processAgeMs = android.os.SystemClock.elapsedRealtime() -
+            android.os.Process.getStartElapsedRealtime()
+        if (processAgeMs > LATE_DELIVERY_PROCESS_WINDOW_MS) return
+        val processStartedAt = now - processAgeMs
+        if (sent.none { it.timestamp < processStartedAt && now - it.timestamp > UNSENT_STUCK_MS }) return
+        val info = android.app.ActivityManager.RunningAppProcessInfo()
+        android.app.ActivityManager.getMyMemoryState(info)
+        if (info.importance > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
+        prefs.setLateDeliveryAt(now)
+    }
 
     /** La API respondió 403 al sincronizar: la clave fue revocada. */
     class AccessRevokedException : IllegalStateException("Clave revocada (HTTP 403)")
@@ -299,6 +362,12 @@ class EventRepository @Inject constructor(
     }
 
     companion object {
+        /** P-34: antigüedad a partir de la cual un evento sin enviar se considera trabado. */
+        const val UNSENT_STUCK_MS = 3 * 60_000L
+
+        /** P-34: ventana desde el arranque del proceso para marcar una entrega atrasada. */
+        const val LATE_DELIVERY_PROCESS_WINDOW_MS = 2 * 60_000L
+
         /**
          * Marca de posición vieja para un evento que sale con el último punto
          * guardado.

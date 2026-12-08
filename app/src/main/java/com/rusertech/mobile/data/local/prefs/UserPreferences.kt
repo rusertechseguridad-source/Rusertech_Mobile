@@ -43,6 +43,12 @@ class UserPreferences @Inject constructor(
         val DRIVER_STATE = stringPreferencesKey("driver_state")
         // I7: el conductor pidió no volver a ver el diálogo de configuración OEM.
         val OEM_SETUP_DISMISSED = booleanPreferencesKey("oem_setup_dismissed")
+        // P-34: el último envío de eventos fue rechazado por la clave (401 o
+        // 403). Persistido: sobrevive a que el sistema cierre la app.
+        val EVENT_SYNC_AUTH_FAILED = booleanPreferencesKey("event_sync_auth_failed")
+        // P-34: hora en que salió un evento atrasado justo después de que el
+        // conductor abrió la app (prueba de que el sistema la había cerrado).
+        val LATE_DELIVERY_AT = androidx.datastore.preferences.core.longPreferencesKey("late_delivery_at")
         // Cierre de sesión de rastro: al detener el tracking, el mapa deja de
         // dibujar todo lo anterior a este instante. Solo presentación local.
         val TRAIL_CLEARED_AT = androidx.datastore.preferences.core.longPreferencesKey("trail_cleared_at")
@@ -158,6 +164,26 @@ class UserPreferences @Inject constructor(
 
     suspend fun setOemSetupDismissed() {
         context.dataStore.edit { it[Keys.OEM_SETUP_DISMISSED] = true }
+    }
+
+    val eventSyncAuthFailed: Flow<Boolean> =
+        context.dataStore.data.map { it[Keys.EVENT_SYNC_AUTH_FAILED] ?: false }
+
+    /** Sin cambio de valor, DataStore no reescribe el archivo. */
+    suspend fun setEventSyncAuthFailed(failed: Boolean) {
+        context.dataStore.edit {
+            if (failed) it[Keys.EVENT_SYNC_AUTH_FAILED] = true else it.remove(Keys.EVENT_SYNC_AUTH_FAILED)
+        }
+    }
+
+    val lateDeliveryAt: Flow<Long?> =
+        context.dataStore.data.map { it[Keys.LATE_DELIVERY_AT] }
+
+    /** null borra la marca (el conductor cerró el aviso). */
+    suspend fun setLateDeliveryAt(at: Long?) {
+        context.dataStore.edit {
+            if (at != null) it[Keys.LATE_DELIVERY_AT] = at else it.remove(Keys.LATE_DELIVERY_AT)
+        }
     }
 
     // ------------------------------------------------------------------

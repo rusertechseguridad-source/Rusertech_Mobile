@@ -46,6 +46,13 @@ import com.rusertech.mobile.util.BatteryUtil
 /** P-26: cada cuánto se vuelve a pedir el fix único para un SOS en cola (app en pantalla). */
 private const val SOS_FIX_RETRY_MS = 150_000L
 
+// P-34: cada cuánto se revisa, con la pantalla visible, si un evento sin
+// enviar ya cuenta como trabado.
+private const val UNSENT_CLOCK_TICK_MS = 30_000L
+
+// P-34: antigüedad mínima de un evento sin enviar, sin red, para avisar.
+private const val UNSENT_OFFLINE_MIN_MS = 60_000L
+
 /** P-26: tope de la pantalla encendida mientras un SOS espera el GPS. */
 private const val SOS_KEEP_SCREEN_ON_MAX_MS = 15 * 60_000L
 
@@ -185,13 +192,77 @@ fun TrackingScreen(
             bgDialogShown = true
         }
     }
-    val openAppSettings = {
-        context.startActivity(
-            android.content.Intent(
-                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                android.net.Uri.fromParts("package", context.packageName, null)
+    // Ajustes de la app; si el sistema no los abre (ROM modificada, perfil
+    // administrado), los ajustes generales. Nunca cierra la app.
+    val openAppSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", context.packageName, null)
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-        )
+        }.recoverCatching {
+            context.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+    // P-34: en fabricantes que cierran apps en segundo plano (MIUI y otros),
+    // un SOS o evento guardado sale recién al abrir la app si el sistema la
+    // cerró y no la deja arrancar sola. Se avisa, aunque el conductor haya
+    // elegido "No volver a mostrar" en la guía inicial, cuando:
+    // - hay un evento con posición sin enviar y no hay red;
+    // - o lleva más de UNSENT_STUCK_MS sin salir con red (servidor caído);
+    // - o la app arrancó y encontró un evento atrasado (lateDelivery): la
+    //   prueba de que el sistema la cerró con algo pendiente.
+    val oldestUnsentAt by viewModel.oldestUnsentAt.collectAsStateWithLifecycle()
+    val lateDelivery by viewModel.lateDelivery.collectAsStateWithLifecycle()
+    val eventSyncAuthFailed by viewModel.eventSyncAuthFailed.collectAsStateWithLifecycle()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                kotlinx.coroutines.delay(UNSENT_CLOCK_TICK_MS)
+            }
+        }
+    }
+    // Sin red alcanza con UNSENT_OFFLINE_MIN_MS: un corte de segundos no
+    // muestra el aviso ni mueve la pantalla.
+    val stuckUnsent = oldestUnsentAt?.let { oldest ->
+        nowMs - oldest > if (isOnline) com.rusertech.mobile.data.repository.EventRepository.UNSENT_STUCK_MS else UNSENT_OFFLINE_MIN_MS
+    } ?: false
+    val oemKillsApps = remember { com.rusertech.mobile.util.OemUtil.needsSpecialSetup() }
+    val isXiaomi = remember { com.rusertech.mobile.util.OemUtil.isXiaomi() }
+    // Con la clave rechazada (401) o revocada (403) los eventos tampoco salen,
+    // pero la causa es la clave: el ajuste del teléfono no lo resuelve. Se
+    // mira el aviso del servicio (en memoria) y la marca persistida del
+    // último envío de eventos.
+    val showAutostartBanner = oemKillsApps && !accessRevoked && !credentialWarning && !eventSyncAuthFailed &&
+        (stuckUnsent || lateDelivery)
+    // Variante "salió con demora": se cierra con "Entendido" sin ir a Ajustes.
+    val showLateVariant = !stuckUnsent && lateDelivery
+    val autostartBannerText = stringResource(
+        when {
+            stuckUnsent && isXiaomi -> R.string.unsent_banner_xiaomi
+            stuckUnsent -> R.string.unsent_banner_generic
+            isXiaomi -> R.string.late_banner_xiaomi
+            else -> R.string.late_banner_generic
+        }
+    )
+    // El aviso aparece arriba de la columna con scroll: si el conductor quedó
+    // mirando la parte de abajo, se lleva la vista al aviso. Solo la primera
+    // vez por entrada a la pantalla: con la red que va y viene, el contenido
+    // no salta bajo el dedo.
+    val contentScroll = rememberScrollState()
+    var autostartScrollDone by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(showAutostartBanner) {
+        if (showAutostartBanner && !autostartScrollDone) {
+            autostartScrollDone = true
+            contentScroll.animateScrollTo(0)
+        }
     }
 
     // C1: si el conductor llegó desde la notificación de reanudación del
@@ -529,7 +600,7 @@ fun TrackingScreen(
         // FUERA de esta columna, fijos abajo: en pantallas chicas o con
         // banners activos, "Finalizar Viaje" nunca queda fuera de la vista.
         Column(
-            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(contentScroll),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (accessRevoked) {
@@ -568,6 +639,35 @@ fun TrackingScreen(
                         stringResource(R.string.location_off_banner),
                         modifier = Modifier.padding(12.dp), color = SOSRed, fontSize = 13.sp, fontWeight = FontWeight.W600
                     )
+                }
+            }
+            // P-34: eventos sin enviar en un teléfono que cierra apps. Tap →
+            // ajustes de la app (en MIUI ahí están "Inicio automático" y
+            // "Ahorro de batería"); el aviso de entrega atrasada se cierra.
+            if (showAutostartBanner) {
+                Surface(
+                    onClick = {
+                        viewModel.dismissLateDelivery()
+                        openAppSettings()
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = WarningAmber.copy(alpha = 0.15f)
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            autostartBannerText,
+                            color = WarningAmber, fontSize = 13.sp, fontWeight = FontWeight.W600
+                        )
+                        if (showLateVariant) {
+                            TextButton(
+                                onClick = { viewModel.dismissLateDelivery() },
+                                modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
+                            ) {
+                                Text(stringResource(R.string.late_banner_dismiss), color = TextPrimary, fontSize = 14.sp)
+                            }
+                        }
+                    }
                 }
             }
             // C1: advertencia SIEMPRE visible mientras falte "Permitir todo el
@@ -734,7 +834,7 @@ fun TrackingScreen(
                     // pendientes, cada envío la mostraría y ocultaría, y el
                     // contenido de abajo (botón Finalizar) saltaría de lugar.
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween) {
-                        Text("Pendientes", fontSize = 13.sp, color = TextSecondary)
+                        Text("Puntos pendientes", fontSize = 13.sp, color = TextSecondary)
                         Text(
                             "$pendingCount", fontSize = 13.sp,
                             color = if (pendingCount > 0) WarningAmber else TextMuted
@@ -856,7 +956,7 @@ fun TrackingScreen(
         // Versión instalada al pie: soporte y auditoría identifican el build
         // sin abrir Ajustes del sistema.
         Text(
-            "Versión ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            stringResource(R.string.app_version_label, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             fontSize = 11.sp, color = TextMuted,
             textAlign = TextAlign.Center

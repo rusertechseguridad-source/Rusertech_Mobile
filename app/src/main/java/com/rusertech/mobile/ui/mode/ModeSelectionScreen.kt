@@ -60,8 +60,8 @@ fun ModeSelectionScreen(
     var oemClosedThisTime by remember { mutableStateOf(false) }
 
     // I7: instrucciones por fabricante, solo donde hacen falta. Fabricantes
-    // en needsSpecialSetup() sin instrucciones escritas (huawei/vivo/oneplus)
-    // devuelven null y no muestran diálogo.
+    // en needsSpecialSetup() sin instrucciones escritas (huawei, honor, vivo,
+    // oneplus, tecno, infinix, itel) devuelven null y no muestran diálogo.
     val appName = stringResource(R.string.app_name)
     val oemInstructions = remember(appName) { OemUtil.getSetupInstructions(appName) }
     if (OemUtil.needsSpecialSetup() && !oemDismissed && !oemClosedThisTime && oemInstructions != null) {

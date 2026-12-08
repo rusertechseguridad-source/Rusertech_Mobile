@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.rusertech.mobile.BuildConfig
 import com.rusertech.mobile.R
 import com.rusertech.mobile.ui.common.GradientButton
 import com.rusertech.mobile.ui.common.RusertechTextField
@@ -115,5 +116,11 @@ fun RegistrationScreen(
         }
         Spacer(Modifier.height(14.dp))
         Text(stringResource(R.string.register_disclaimer), fontSize = 11.sp, color = TextMuted, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        // Versión instalada: el operador y soporte la piden antes del login.
+        Text(
+            stringResource(R.string.app_version_label, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+            fontSize = 12.sp, color = TextSecondary, textAlign = TextAlign.Center
+        )
     }
 }

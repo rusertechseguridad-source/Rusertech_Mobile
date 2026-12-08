@@ -65,10 +65,37 @@ class TrackingViewModel @Inject constructor(
     val lastLocation = TrackingService.lastLocation
     val accessRevoked = TrackingService.accessRevoked  // Sección 10.1 — 403
     val credentialWarning = TrackingService.credentialWarning  // Sección 10.1 — 401
+    // Valor inicial real: con false, al abrir la pantalla con red se verían
+    // por un instante los avisos de "sin red".
     val isOnline = networkUtil.isOnlineFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), networkUtil.isOnline())
     val pendingCount = locationRepository.getUnsyncedCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    /**
+     * P-34: hora de creación del evento con posición (SOS incluido) más viejo
+     * que sigue guardado sin enviar; null si no hay ninguno.
+     */
+    val oldestUnsentAt = eventRepository.observeOldestUnsent()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    // P-34: un evento salió atrasado justo después de que el conductor abrió
+    // la app (ver EventRepository.noteLateDelivery). Vigente 24 h o hasta
+    // que el conductor cierre el aviso.
+    val lateDelivery = prefs.lateDeliveryAt
+        .map { at -> at != null && System.currentTimeMillis() - at < LATE_DELIVERY_NOTICE_MS }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    // P-34: el último envío de eventos fue rechazado por la clave (401/403).
+    // Persistido: los avisos del servicio viven en memoria y se pierden si el
+    // sistema cierra la app.
+    val eventSyncAuthFailed = prefs.eventSyncAuthFailed
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun dismissLateDelivery() {
+        viewModelScope.launch { prefs.setLateDeliveryAt(null) }
+    }
+
 
     // Ubicación del sistema activada o no. Se revisa cada 5 s mientras la
     // pantalla está visible: con la ubicación apagada no llega ningún fix y
@@ -179,6 +206,8 @@ class TrackingViewModel @Inject constructor(
 
     private companion object {
         const val TAG = "TrackingViewModel"
+        // P-34: tiempo que el aviso de entrega atrasada queda a la vista.
+        const val LATE_DELIVERY_NOTICE_MS = 24 * 3_600_000L
         // Re-resolver solo si el vehículo se movió más que esto: la dirección
         // no cambia cada 10 m y cada resolución cuesta red o CPU.
         const val ADDRESS_REFRESH_DISPLACEMENT_M = 200f

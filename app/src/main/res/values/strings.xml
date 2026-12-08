@@ -23,6 +23,18 @@
     <string name="register_plate_placeholder">Ej: AB123CD</string>
     <string name="register_save">Guardar y continuar</string>
     <string name="register_disclaimer">Tus datos se guardan localmente en el dispositivo</string>
+    <!-- Versión instalada, visible antes del login para soporte y auditoría. -->
+    <string name="app_version_label">Versión %1$s (%2$d)</string>
+    <!-- P-34: avisos en teléfonos cuyo fabricante cierra apps en segundo
+         plano. "unsent": hay avisos guardados que no salen (sin red o servidor
+         caído). "late": la app arrancó y encontró un aviso atrasado. Xiaomi
+         (MIUI/HyperOS) tiene "Inicio automático" en los ajustes de la app;
+         las demás marcas, solo la batería. -->
+    <string name="unsent_banner_xiaomi">Hay avisos guardados sin enviar. Para que salgan solos aunque el teléfono cierre la app, tocá acá y activá «Inicio automático» y batería «Sin restricciones».</string>
+    <string name="unsent_banner_generic">Hay avisos guardados sin enviar. Para que salgan solos aunque el teléfono cierre la app, tocá acá y dejá la batería «Sin restricciones».</string>
+    <string name="late_banner_xiaomi">Un aviso salió con demora: el teléfono había cerrado la app. Para que no vuelva a pasar, tocá acá y activá «Inicio automático» y batería «Sin restricciones».</string>
+    <string name="late_banner_generic">Un aviso salió con demora: el teléfono había cerrado la app. Para que no vuelva a pasar, tocá acá y dejá la batería «Sin restricciones».</string>
+    <string name="late_banner_dismiss">Entendido</string>
     <string name="tracking_start">Iniciar seguimiento</string>
     <string name="tracking_stop">Detener seguimiento</string>
     <string name="tracking_active">Activo</string>

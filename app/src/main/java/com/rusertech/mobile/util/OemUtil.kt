@@ -11,8 +11,19 @@ package com.rusertech.mobile.util
 object OemUtil {
     fun getManufacturer(): String = android.os.Build.MANUFACTURER.lowercase()
 
+    /**
+     * Fabricantes que cierran apps en segundo plano de forma agresiva. Honor
+     * se separó de Huawei; tecno, infinix e itel (Transsion) son comunes en
+     * LATAM.
+     */
     fun needsSpecialSetup(): Boolean =
-        getManufacturer() in listOf("xiaomi", "samsung", "huawei", "oppo", "vivo", "realme", "oneplus")
+        getManufacturer() in listOf(
+            "xiaomi", "samsung", "huawei", "honor", "oppo", "vivo", "realme", "oneplus",
+            "tecno", "infinix", "itel"
+        )
+
+    /** Xiaomi, Redmi y POCO reportan "Xiaomi": tienen "Inicio automático" en los ajustes de la app. */
+    fun isXiaomi(): Boolean = getManufacturer() == "xiaomi"
 
     fun getSetupInstructions(appName: String): String? = when (getManufacturer()) {
         "xiaomi" -> """

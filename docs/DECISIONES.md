@@ -106,6 +106,33 @@ cambio está en `git log`; acá queda solo la regla vigente.
     posición actual;
   - si hay red, la pulsación empuja la cola, por si el primero quedó sin
     enviar.
+- **Fabricantes que cierran apps (P-34, app 1.1.3):** en MIUI con el inicio
+  automático apagado, si el sistema cierra la app con un SOS o un evento sin
+  enviar, ese evento sale recién cuando el conductor abre la app. La app no
+  puede saltarse esa restricción del fabricante; la **mitiga**:
+  - al abrir la app (cualquier pantalla), si hay eventos sin enviar se agenda
+    el envío urgente en ese mismo proceso;
+  - aviso ámbar en la pantalla de seguimiento, en Xiaomi, Samsung, Huawei,
+    Honor, Oppo, Vivo, Realme, OnePlus, Tecno, Infinix e itel, aunque el
+    conductor haya elegido "No volver a mostrar" en la guía inicial:
+    - **"Hay avisos guardados sin enviar…"**: un evento con posición lleva
+      más de 1 min sin salir sin red, o más de 3 min con red (servidor
+      caído). Tocarlo abre los ajustes de la app;
+    - **"Un aviso salió con demora…"**: un evento anterior al arranque de la
+      app, con más de 3 min, salió en los primeros 2 min con la app en
+      pantalla (la abrió el conductor, no el sistema). Queda 24 h o hasta
+      "Entendido";
+    - Xiaomi pide «Inicio automático» y batería «Sin restricciones»; las
+      demás marcas, solo la batería;
+    - no aparece con la clave rechazada (401) o revocada (403): ahí el
+      ajuste del teléfono no ayuda;
+    - los SOS que esperan su primer GPS no cuentan (los muestra el botón,
+      "En cola").
+  - Límites aceptados: la app no puede leer si el inicio automático ya está
+    activo, así que el aviso puede pedir un ajuste ya hecho (P-48); "salió con
+    demora" puede aparecer después de una actualización, un cierre por error
+    o con la red volviendo en los primeros 2 min (P-51).
+  - Falta la prueba de campo con el inicio automático apagado y activado.
 
 ### Configuración operativa remota
 
