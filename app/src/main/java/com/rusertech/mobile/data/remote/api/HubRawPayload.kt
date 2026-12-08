@@ -31,6 +31,9 @@ data class HubRawPayload(
     @SerialName("Shipment") val shipment: String? = null,
     // Campo para vincular con un viaje en Modo 1 (null en Modo 2)
     @SerialName("TripId") val tripId: String? = null,
+    // 1.2.0: autorización vigente cuando se registró la fila (la API la
+    // valida y, si no corresponde, marca AuthWarning sin rechazar el punto).
+    @SerialName("AuthorizationId") val authorizationId: String? = null,
     // FIX-10: estado operativo vigente del conductor (en_route / stopped_*).
     // Va en CADA punto para que el dashboard pinte el vehículo por estado.
     @SerialName("DriverState") val driverState: String? = null,

@@ -9,11 +9,12 @@ interface TrackingApi {
 
     /**
      * Endpoint ÚNICO de ingesta — mismo que usan los HUB GPS.
-     * La autenticación es por header X-Hub-Api-Key (API Key del avl_user mobile).
+     * Autenticación: 1.2.0 con el Bearer del teléfono (lo agrega AuthInterceptor,
+     * apiKey = null); 1.1.x con X-Hub-Api-Key (API Key del avl_user mobile).
      */
     @POST("api/v1/telemetry/ingest")
     suspend fun ingest(
-        @Header("X-Hub-Api-Key") apiKey: String,
+        @Header("X-Hub-Api-Key") apiKey: String?,
         @Body payload: HubRawPayload
     ): Response<Unit>
 
@@ -22,7 +23,7 @@ interface TrackingApi {
      */
     @POST("api/v1/telemetry/ingest/batch")
     suspend fun ingestBatch(
-        @Header("X-Hub-Api-Key") apiKey: String,
+        @Header("X-Hub-Api-Key") apiKey: String?,
         @Body payload: List<HubRawPayload>
     ): Response<Unit>
 }

@@ -86,11 +86,14 @@ class AttachmentRepository @Inject constructor(
             type = type.code, notes = notes,
             latitude = resolved.first, longitude = resolved.second,
             timestamp = System.currentTimeMillis(),
-            tripId = tripId
+            tripId = tripId ?: identity.freeTripId,
+            plate = identity.plate.ifBlank { null },
+            authorizationId = identity.authorizationId,
+            documentId = identity.documentId.ifBlank { null }
         )
         val id = dao.insert(entity)
 
-        if (networkUtil.isOnline() && identity.apiKey.isNotBlank()) {
+        if (networkUtil.isOnline() && identity.canSync) {
             tryUpload(identity, entity.copy(id = id))
         }
         true
@@ -107,7 +110,7 @@ class AttachmentRepository @Inject constructor(
 
     /** Llamado por AttachmentSyncWorker — sube de a una (multipart no soporta batch). */
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
-        if (identity.apiKey.isBlank()) return@runCatching 0
+        if (!identity.canSync) return@runCatching 0
         val pending = dao.getUnuploaded(10)
         var uploaded = 0
         for (attachment in pending) {
@@ -136,10 +139,10 @@ class AttachmentRepository @Inject constructor(
             // 0,0 local significa "posición desconocida": no se envía.
             val positionKnown = !(entity.latitude == 0.0 && entity.longitude == 0.0)
             val resp = api.uploadAttachment(
-                apiKey = identity.apiKey,
-                plate = identity.plate.toPlainRequestBody(),
+                apiKey = identity.apiKeyHeader,
+                plate = (entity.plate ?: identity.plate).toPlainRequestBody(),
                 type = entity.type.toPlainRequestBody(),
-                driverDocument = identity.documentId.toPlainRequestBody(),
+                driverDocument = (entity.documentId ?: identity.documentId).toPlainRequestBody(),
                 tripId = entity.tripId?.toPlainRequestBody(),
                 notes = entity.notes.ifBlank { null }?.toPlainRequestBody(),
                 latitude = if (positionKnown) entity.latitude.toString().toPlainRequestBody() else null,

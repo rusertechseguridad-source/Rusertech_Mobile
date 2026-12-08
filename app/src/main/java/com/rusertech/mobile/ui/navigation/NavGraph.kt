@@ -5,50 +5,60 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.rusertech.mobile.ui.activation.ActivationScreen
 import com.rusertech.mobile.ui.attachments.AttachmentsScreen
 import com.rusertech.mobile.ui.events.EventsScreen
-import com.rusertech.mobile.ui.registration.RegistrationScreen
 import com.rusertech.mobile.ui.splash.SplashRoute
+import com.rusertech.mobile.ui.splash.StartDestination
 import com.rusertech.mobile.ui.tracking.TrackingScreen
+import com.rusertech.mobile.ui.tripcode.TripCodeScreen
+import com.rusertech.mobile.ui.tripcode.TripCodeViewModel
 
+/**
+ * 1.2.0: activación del teléfono → código de viaje → seguimiento. Cada fin
+ * de etapa vuelve a "splash", que decide el destino con el estado guardado.
+ */
 @Composable
 fun RusertechNavHost(navController: NavHostController = rememberNavController()) {
+    // Reemplaza todo el back stack: no se vuelve a una etapa anterior.
+    fun go(route: String) = navController.navigate(route) { popUpTo(0) { inclusive = true } }
+
     NavHost(navController, startDestination = "splash") {
         composable("splash") {
-            SplashRoute(
-                onNavigateToTracking = { navController.navigate("tracking") { popUpTo("splash") { inclusive = true } } },
-                onNavigateToModeSelection = { navController.navigate("mode_selection") { popUpTo("splash") { inclusive = true } } },
-                onNeedsRegistration = { navController.navigate("registration") { popUpTo("splash") { inclusive = true } } }
-            )
+            SplashRoute(onDestination = { dest ->
+                when (dest) {
+                    StartDestination.TRACKING -> go("tracking")
+                    StartDestination.ACTIVATION -> go("activation")
+                    StartDestination.TRIP_CODE -> go("trip_code")
+                    StartDestination.CREATE_TRIP -> go("create_trip")
+                    StartDestination.LOADING -> Unit
+                }
+            })
         }
-        composable("registration") {
-            RegistrationScreen(
-                onRegistered = { navController.navigate("mode_selection") { popUpTo("registration") { inclusive = true } } }
-            )
-        }
-        composable("mode_selection") {
-            com.rusertech.mobile.ui.mode.ModeSelectionScreen(
-                onNavigateToFreeTracking = { navController.navigate("tracking") { popUpTo("mode_selection") { inclusive = true } } },
-                onNavigateToCreateTrip = { navController.navigate("create_trip") }
-            )
+        composable("activation") { ActivationScreen(onActivated = { go("splash") }) }
+        composable("trip_code") {
+            TripCodeScreen(onNext = { next ->
+                when (next) {
+                    TripCodeViewModel.Next.Tracking -> go("tracking")
+                    TripCodeViewModel.Next.CreateTrip -> go("create_trip")
+                    TripCodeViewModel.Next.Activation -> go("splash")
+                }
+            })
         }
         composable("create_trip") {
+            val hasPrevious = navController.previousBackStackEntry != null
             com.rusertech.mobile.ui.mode.CreateTripScreen(
-                // B7: a create_trip se llega desde la selección de modo Y
-                // desde Tracking Libre. popUpTo(0) limpia el back stack en
-                // ambos caminos: queda [tracking] solo, sin pantallas viejas
-                // debajo (un popUpTo por ruta fallaría en el camino que no
-                // la tiene en el stack).
-                onTripCreated = { navController.navigate("tracking") { popUpTo(0) { inclusive = true } } },
-                onBack = { navController.popBackStack() }
+                onCodeCancelled = if (hasPrevious) null else ({ go("splash") }),
+                onTripCreated = { go("tracking") },
+                // Desde el código o el arranque no hay pantalla anterior: el
+                // viaje autorizado se crea acá, no se vuelve atrás.
+                onBack = { if (navController.previousBackStackEntry != null) navController.popBackStack() }
             )
         }
         composable("tracking") {
             TrackingScreen(
-                onLogout = { navController.navigate("registration") { popUpTo("tracking") { inclusive = true } } },
-                // I2: al finalizar un viaje se vuelve a la selección de modo,
-                // con la sesión intacta — jamás a la pantalla de registro.
-                onTripFinished = { navController.navigate("mode_selection") { popUpTo("tracking") { inclusive = true } } },
+                onLogout = { go("splash") },
+                onTripFinished = { go("splash") },
                 onNavigateToEvents = { navController.navigate("events") },
                 onNavigateToAttachments = { navController.navigate("attachments") },
                 onNavigateToMap = { navController.navigate("map") },

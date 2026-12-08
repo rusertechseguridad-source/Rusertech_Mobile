@@ -1,5 +1,6 @@
 package com.rusertech.mobile.ui.splash
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,77 +9,86 @@ import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import android.content.Context
+import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.sync.SyncScheduler
+import com.rusertech.mobile.data.repository.DeviceRepository
 import com.rusertech.mobile.data.repository.EventRepository
 import com.rusertech.mobile.data.repository.TripRepository
 import com.rusertech.mobile.data.repository.UserRepository
 import com.rusertech.mobile.ui.theme.deepSpaceGradient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
+
+/** Destino al abrir la app. */
+enum class StartDestination { LOADING, TRACKING, ACTIVATION, TRIP_CODE, CREATE_TRIP }
 
 @HiltViewModel
 class SplashViewModel @Inject constructor(
     private val userRepository: UserRepository,
     private val tripRepository: TripRepository,
+    private val deviceRepository: DeviceRepository,
     private val eventRepository: EventRepository,
+    private val prefs: UserPreferences,
+    @com.rusertech.mobile.di.ApplicationScope private val appScope: kotlinx.coroutines.CoroutineScope,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
-    
-    // 0 = Loading, 1 = Tracking (Active Trip or Free), 2 = ModeSelection, 3 = Registration
-    var nextDestination by mutableStateOf(0); private set
+
+    var nextDestination by mutableStateOf(StartDestination.LOADING); private set
 
     init {
         viewModelScope.launch {
-            val identity = userRepository.snapshot()
-            if (identity == null) {
-                nextDestination = 3
-            } else {
-                // P-34: al abrir la app, la cola de eventos se empuja en este
-                // mismo proceso, sin depender de que el sistema retome un
-                // trabajo que quedó de antes (con la app cerrada por el
-                // fabricante, ese trabajo puede no correr, o haber sido
-                // borrado). Va antes de la consulta del viaje, que puede
-                // tardar. REPLACE (urgent): un trabajo viejo trabado no lo
-                // bloquea.
-                launch {
-                    if (eventRepository.hasUnsentEvents()) {
-                        SyncScheduler.enqueueSyncNow(context, urgent = true)
-                    }
-                }
-                tripRepository.refreshActiveTrip() // sync
-                val isTracking = userRepository.isTrackingSnapshot()
-                if (isTracking) {
-                    nextDestination = 1
-                } else {
-                    nextDestination = 2
+            // P-34: la cola de eventos se empuja en este mismo proceso, sin
+            // depender de que el sistema retome un trabajo de antes. REPLACE
+            // (urgent): un trabajo viejo trabado no lo bloquea.
+            launch {
+                if (userRepository.snapshot()?.canSync == true && eventRepository.hasUnsentEvents()) {
+                    SyncScheduler.enqueueSyncNow(context, urgent = true)
                 }
             }
+            nextDestination = route()
         }
     }
+
+    private suspend fun route(): StartDestination {
+        if (!prefs.isDeviceActivated()) {
+            // 1.1.x con un viaje o seguimiento en curso: se termina con la
+            // identidad vieja; después se activa el teléfono.
+            val legacy = userRepository.snapshot()
+            if (legacy != null) {
+                withTimeoutOrNull(RECONCILE_TIMEOUT_MS) { tripRepository.refreshActiveTrip() }
+                if (userRepository.isTrackingSnapshot() || prefs.activeTrip.first() != null) {
+                    return StartDestination.TRACKING
+                }
+            }
+            return StartDestination.ACTIVATION
+        }
+        // Con un código abierto se va directo al seguimiento (el SOS no espera
+        // a la red) y la consulta al servidor sigue aparte: si el operador lo
+        // cerró, la pantalla de seguimiento pasa sola al ingreso de código.
+        if (prefs.authorizationSnapshot() != null) {
+            appScope.launch { deviceRepository.reconcileOnStart() }
+        } else {
+            withTimeoutOrNull(RECONCILE_TIMEOUT_MS) { deviceRepository.reconcileOnStart() }
+        }
+        val auth = prefs.authorizationSnapshot() ?: return StartDestination.TRIP_CODE
+        if (!auth.isFree && prefs.activeTrip.first() == null) return StartDestination.CREATE_TRIP
+        return StartDestination.TRACKING
+    }
+
+    private companion object { const val RECONCILE_TIMEOUT_MS = 8_000L }
 }
 
 @Composable
 fun SplashRoute(
-    // Se eliminó el parámetro `onRegistered`, que nunca se
-    // usó. Verificado antes de borrar (a diferencia del logout: parámetro
-    // sin uso = posible funcionalidad desconectada): acá NO había
-    // funcionalidad perdida — el ruteo del Splash cubre los tres destinos con
-    // los callbacks restantes, y el registro navega por SU propio
-    // `onRegistered` en RegistrationScreen, que sí está cableado.
-    onNavigateToTracking: () -> Unit,
-    onNavigateToModeSelection: () -> Unit,
-    onNeedsRegistration: () -> Unit,
+    onDestination: (StartDestination) -> Unit,
     viewModel: SplashViewModel = hiltViewModel()
 ) {
     LaunchedEffect(viewModel.nextDestination) {
-        when (viewModel.nextDestination) {
-            1 -> onNavigateToTracking()
-            2 -> onNavigateToModeSelection()
-            3 -> onNeedsRegistration()
-        }
+        if (viewModel.nextDestination != StartDestination.LOADING) onDestination(viewModel.nextDestination)
     }
     Box(Modifier.fillMaxSize().background(deepSpaceGradient()))
 }

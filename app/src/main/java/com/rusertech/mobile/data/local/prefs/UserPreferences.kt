@@ -10,7 +10,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.rusertech.mobile.data.remote.api.OperationalConfigDto
 import com.rusertech.mobile.domain.model.OperationalConfig
 import com.rusertech.mobile.domain.model.UserIdentity
+import com.rusertech.mobile.util.SecureStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -62,10 +66,233 @@ class UserPreferences @Inject constructor(
         val OP_MIN_DISPLACEMENT_M = floatPreferencesKey("op_min_displacement_meters")
         val OP_MAX_ACCURACY_M = floatPreferencesKey("op_max_accuracy_meters")
         val OP_AUTO_RESUME_MIN = intPreferencesKey("op_auto_resume_minutes")
+
+        // App 1.2.0: activación por teléfono y autorización por viaje.
+        // El DNI del conductor activado reutiliza DOCUMENT_ID.
+        val INSTALLATION_ID = stringPreferencesKey("installation_id")
+        val ACTIVATION_REQUEST_ID = stringPreferencesKey("activation_request_id")
+        // Credencial del teléfono cifrada con Android Keystore (SecureStore).
+        val DEVICE_TOKEN_ENC = stringPreferencesKey("device_token_enc")
+        val DRIVER_NAME = stringPreferencesKey("driver_name")
+        val AUTH_ID = stringPreferencesKey("auth_id")
+        val AUTH_PLATE = stringPreferencesKey("auth_plate")
+        val AUTH_TYPE = stringPreferencesKey("auth_type")
+        val AUTH_PROFILE = stringPreferencesKey("auth_profile")
+        val AUTH_TRIP_ID = stringPreferencesKey("auth_trip_id")
+        // Cierre de autorización sin confirmar: "authorizationId|epochMillis".
+        val PENDING_AUTH_CLOSE = stringPreferencesKey("pending_auth_close")
+    }
+
+    companion object {
+        /** avl_user compartido de ingesta mobile (User_avl del payload). */
+        const val MOBILE_AVL_USER_CODE = "Rusertech_Mobile"
+    }
+
+    // ------------------------------------------------------------------
+    // Credencial del teléfono (Bearer). Cache en memoria para el
+    // AuthInterceptor, que corre en los hilos de OkHttp.
+    // ------------------------------------------------------------------
+    @Volatile private var tokenCache: String? = null
+    @Volatile private var tokenLoaded = false
+
+    /**
+     * Credencial en claro para el header Authorization, o null si el teléfono
+     * no está activado. La primera lectura descifra lo guardado; nunca se
+     * llama desde el hilo principal (solo desde el interceptor de OkHttp).
+     */
+    fun bearerToken(): String? {
+        if (!tokenLoaded && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runBlocking(Dispatchers.IO) { loadToken() }
+        }
+        return tokenCache
+    }
+
+    /** Sube con cada credencial guardada o borrada: una carga vieja no la pisa. */
+    @Volatile private var tokenGeneration = 0
+
+    private suspend fun loadToken() = withContext(Dispatchers.IO) {
+        val generation = tokenGeneration
+        val enc = context.dataStore.data.first()[Keys.DEVICE_TOKEN_ENC]
+        if (enc == null) {
+            if (generation == tokenGeneration) { tokenCache = null; tokenLoaded = true }
+            return@withContext
+        }
+        when (val r = SecureStore.decrypt(enc)) {
+            is SecureStore.Decrypted.Ok ->
+                if (generation == tokenGeneration) { tokenCache = r.plain; tokenLoaded = true }
+            SecureStore.Decrypted.Permanent -> {
+                // La clave ya no existe: teléfono sin activar. Solo se borra si
+                // sigue guardada la misma (no una credencial recién aprobada).
+                android.util.Log.e("UserPreferences", "La credencial guardada no se puede leer: hay que activar de nuevo")
+                context.dataStore.edit { if (it[Keys.DEVICE_TOKEN_ENC] == enc) it.remove(Keys.DEVICE_TOKEN_ENC) }
+                if (generation == tokenGeneration) { tokenCache = null; tokenLoaded = true }
+            }
+            // Keystore ocupado: no se marca como cargada, el próximo pedido reintenta.
+            SecureStore.Decrypted.Transient ->
+                android.util.Log.w("UserPreferences", "Keystore no disponible por ahora; se reintenta")
+        }
+    }
+
+    /** UUID de esta instalación (`fcmUser` de la activación), creado la primera vez. */
+    suspend fun installationId(): String {
+        context.dataStore.data.first()[Keys.INSTALLATION_ID]?.let { return it }
+        val id = java.util.UUID.randomUUID().toString()
+        var result = id
+        context.dataStore.edit { prefs ->
+            val existing = prefs[Keys.INSTALLATION_ID]
+            if (existing != null) result = existing else prefs[Keys.INSTALLATION_ID] = id
+        }
+        return result
+    }
+
+    suspend fun activationRequestId(): String? = context.dataStore.data.first()[Keys.ACTIVATION_REQUEST_ID]
+
+    suspend fun setActivationRequestId(id: String?) {
+        context.dataStore.edit {
+            if (id != null) it[Keys.ACTIVATION_REQUEST_ID] = id else it.remove(Keys.ACTIVATION_REQUEST_ID)
+        }
+    }
+
+    /**
+     * true si hay credencial guardada. Una falla pasajera del Keystore no la
+     * da por perdida: solo la permanente la borra (ver [loadToken]).
+     */
+    suspend fun isDeviceActivated(): Boolean {
+        if (context.dataStore.data.first()[Keys.DEVICE_TOKEN_ENC] == null) return false
+        if (!tokenLoaded) loadToken()
+        return context.dataStore.data.first()[Keys.DEVICE_TOKEN_ENC] != null
+    }
+
+    /** Activación aprobada: guarda la credencial cifrada y los datos del conductor. */
+    suspend fun saveDeviceActivation(token: String, documentId: String, driverName: String) {
+        val enc = withContext(Dispatchers.IO) { SecureStore.encrypt(token) }
+        tokenGeneration++
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DEVICE_TOKEN_ENC] = enc
+            if (documentId.isNotBlank()) prefs[Keys.DOCUMENT_ID] = documentId.trim()
+            if (driverName.isNotBlank()) prefs[Keys.DRIVER_NAME] = driverName.trim()
+        }
+        tokenCache = token
+        tokenLoaded = true
+    }
+
+    val driverName: Flow<String?> = context.dataStore.data.map { it[Keys.DRIVER_NAME] }
+
+    /**
+     * Teléfono dado de baja: se borra la credencial y la autorización. La cola
+     * de Room NO se borra (sube después de reactivar, con la patente de cada
+     * fila) y el cierre pendiente se conserva.
+     */
+    suspend fun clearDevice() {
+        tokenGeneration++
+        context.dataStore.edit { prefs ->
+            listOf(
+                Keys.DEVICE_TOKEN_ENC, Keys.ACTIVATION_REQUEST_ID, Keys.AUTH_ID, Keys.AUTH_PLATE,
+                Keys.AUTH_TYPE, Keys.AUTH_PROFILE, Keys.AUTH_TRIP_ID,
+                Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
+                Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE
+            ).forEach { prefs.remove(it) }
+            prefs[Keys.IS_TRACKING] = false
+        }
+        tokenCache = null
+        tokenLoaded = true
+    }
+
+    // ------------------------------------------------------------------
+    // Autorización por viaje
+    // ------------------------------------------------------------------
+
+    val authorization: Flow<LocalAuthorization?> = context.dataStore.data.map { prefs ->
+        val id = prefs[Keys.AUTH_ID] ?: return@map null
+        LocalAuthorization(
+            id = id,
+            plate = prefs[Keys.AUTH_PLATE] ?: "",
+            operationType = prefs[Keys.AUTH_TYPE] ?: "trip",
+            profile = prefs[Keys.AUTH_PROFILE] ?: "truck",
+            tripId = prefs[Keys.AUTH_TRIP_ID]
+        )
+    }
+
+    suspend fun authorizationSnapshot(): LocalAuthorization? = authorization.first()
+
+    suspend fun setAuthorization(auth: LocalAuthorization?) {
+        context.dataStore.edit { prefs ->
+            if (auth != null) {
+                prefs[Keys.AUTH_ID] = auth.id
+                prefs[Keys.AUTH_PLATE] = auth.plate.trim().uppercase()
+                prefs[Keys.AUTH_TYPE] = auth.operationType
+                prefs[Keys.AUTH_PROFILE] = auth.profile
+                if (auth.tripId != null) prefs[Keys.AUTH_TRIP_ID] = auth.tripId else prefs.remove(Keys.AUTH_TRIP_ID)
+            } else {
+                listOf(Keys.AUTH_ID, Keys.AUTH_PLATE, Keys.AUTH_TYPE, Keys.AUTH_PROFILE, Keys.AUTH_TRIP_ID)
+                    .forEach { prefs.remove(it) }
+            }
+        }
+    }
+
+    /**
+     * Cierre local en una sola escritura: deja el cierre pendiente y borra la
+     * autorización, el viaje y el estado. Si el proceso muere en el medio no
+     * queda una autorización cerrada como si siguiera abierta. false si no
+     * había autorización.
+     */
+    suspend fun closeAuthorizationLocally(closedAt: Long): Boolean {
+        var closed = false
+        context.dataStore.edit { prefs ->
+            val id = prefs[Keys.AUTH_ID] ?: return@edit
+            prefs[Keys.PENDING_AUTH_CLOSE] = "$id|$closedAt"
+            listOf(
+                Keys.AUTH_ID, Keys.AUTH_PLATE, Keys.AUTH_TYPE, Keys.AUTH_PROFILE, Keys.AUTH_TRIP_ID,
+                Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
+                Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE
+            ).forEach { prefs.remove(it) }
+            closed = true
+        }
+        return closed
+    }
+
+    /** Cierre sin confirmar: id de la autorización y hora en que terminó el conductor. */
+    suspend fun pendingAuthCloseSnapshot(): Pair<String, Long>? {
+        val raw = context.dataStore.data.first()[Keys.PENDING_AUTH_CLOSE] ?: return null
+        val parts = raw.split("|")
+        return parts[0] to (parts.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis())
+    }
+
+    suspend fun setPendingAuthClose(authorizationId: String?, closedAt: Long = System.currentTimeMillis()) {
+        context.dataStore.edit {
+            if (authorizationId != null) it[Keys.PENDING_AUTH_CLOSE] = "$authorizationId|$closedAt"
+            else it.remove(Keys.PENDING_AUTH_CLOSE)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Identidad 1.1.x (migración)
+    // ------------------------------------------------------------------
+
+    /** Patente del login 1.1.x, si todavía está guardada. */
+    suspend fun legacyPlate(): String? = context.dataStore.data.first()[Keys.PLATE]
+
+    /** Borra la identidad 1.1.x (key compartida y patente del login). */
+    suspend fun clearLegacyIdentity() {
+        context.dataStore.edit { prefs ->
+            listOf(Keys.PLATE, Keys.ACTIVATION_CODE, Keys.AVL_USER_CODE, Keys.API_KEY).forEach { prefs.remove(it) }
+        }
     }
 
     val userIdentity: Flow<UserIdentity?> = context.dataStore.data.map { prefs ->
         val doc = prefs[Keys.DOCUMENT_ID]
+        // 1.2.0: teléfono activado. Patente y autorización solo con un viaje
+        // abierto; entre viajes la identidad sigue existiendo (la cola sube).
+        if (prefs[Keys.DEVICE_TOKEN_ENC] != null && !doc.isNullOrBlank()) {
+            return@map UserIdentity(
+                documentId = doc,
+                plate = prefs[Keys.AUTH_PLATE] ?: "",
+                avlUserCode = MOBILE_AVL_USER_CODE,
+                deviceActivated = true,
+                authorizationId = prefs[Keys.AUTH_ID],
+                freeTripId = if (prefs[Keys.AUTH_TYPE] == "free") prefs[Keys.AUTH_TRIP_ID] else null
+            )
+        }
         val plate = prefs[Keys.PLATE]
         val actCode = prefs[Keys.ACTIVATION_CODE] ?: ""
         val avlCode = prefs[Keys.AVL_USER_CODE] ?: ""
@@ -260,7 +487,17 @@ class UserPreferences @Inject constructor(
     suspend fun snapshot(): UserIdentity? = userIdentity.first()
     suspend fun isTrackingSnapshot(): Boolean = isTracking.first()
 
-    suspend fun clear() { context.dataStore.edit { it.clear() } }
+    suspend fun clear() {
+        tokenGeneration++
+        // La instalación conserva su id (es su identidad ante la activación).
+        context.dataStore.edit { prefs ->
+            val installation = prefs[Keys.INSTALLATION_ID]
+            prefs.clear()
+            if (installation != null) prefs[Keys.INSTALLATION_ID] = installation
+        }
+        tokenCache = null
+        tokenLoaded = true
+    }
 }
 
 data class ActiveTrip(
@@ -270,3 +507,16 @@ data class ActiveTrip(
     val cargoType: String,
     val startedAt: Long
 )
+
+/** Autorización abierta guardada en el teléfono (método 14 del contrato). */
+data class LocalAuthorization(
+    val id: String,
+    val plate: String,
+    /** "trip" o "free". */
+    val operationType: String,
+    /** "truck" o "custody". */
+    val profile: String,
+    val tripId: String?
+) {
+    val isFree: Boolean get() = operationType == "free"
+}

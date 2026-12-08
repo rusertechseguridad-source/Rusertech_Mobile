@@ -71,6 +71,13 @@ fun TrackingScreen(
     viewModel: TrackingViewModel = hiltViewModel()
 ) {
     val identity by viewModel.userIdentity.collectAsStateWithLifecycle()
+    // 1.2.0: teléfono activado (código por viaje) o identidad 1.1.x.
+    // Sin identidad (credencial dada de baja) también: nada que purgar.
+    val deviceMode = identity == null || identity?.deviceActivated == true
+    val freeAuthorization by viewModel.freeAuthorization.collectAsStateWithLifecycle()
+    // 1.2.0: sin código abierto no hay seguimiento posible: al ingreso de código.
+    val authorizationGone = identity?.deviceActivated == true && identity?.authorizationId == null
+    LaunchedEffect(authorizationGone) { if (authorizationGone) onTripFinished() }
     val isTracking by viewModel.isTracking.collectAsStateWithLifecycle()
     val sosResult by viewModel.sosResult.collectAsStateWithLifecycle()
     val locationEnabled by viewModel.locationEnabled.collectAsStateWithLifecycle()
@@ -90,6 +97,32 @@ fun TrackingScreen(
     // como "salir") — y llamando de verdad a viewModel.logout(): el ícono
     // anterior SOLO navegaba, la purga de FIX-7 nunca corría desde la UI.
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showReactivateDialog by remember { mutableStateOf(false) }
+    // 1.2.0: con el acceso desactivado, la única salida es pedir la activación de nuevo.
+    val canReactivate = accessRevoked && deviceMode
+    if (showReactivateDialog) {
+        AlertDialog(
+            onDismissRequest = { showReactivateDialog = false },
+            title = { Text("Volver a activar", color = TextPrimary) },
+            text = {
+                Text(
+                    "El operador desactivó este teléfono. Vas a pedir la activación de nuevo. " +
+                        "Lo que falta enviar queda guardado y se envía cuando lo aprueben.",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showReactivateDialog = false
+                    viewModel.reactivate(onLogout)
+                }) { Text("Volver a activar", color = SOSRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReactivateDialog = false }) { Text("Cancelar", color = TextPrimary) }
+            },
+            containerColor = DeepSpaceTop
+        )
+    }
     // B6: al declarar parada sanitaria se pide el lugar (metadata).
     var showSanitaryOptions by remember { mutableStateOf(false) }
     // Destino intermedio: referencia opcional en texto libre (metadata).
@@ -343,9 +376,10 @@ fun TrackingScreen(
     // en plena finalización.
     // ------------------------------------------------------------------
     var tripAutoStartDone by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(activeTrip, isTracking) {
+    LaunchedEffect(activeTrip, isTracking, freeAuthorization) {
         if (tripAutoStartDone) return@LaunchedEffect
-        if (activeTrip != null) {
+        // 1.2.0: un código de seguimiento libre también arranca solo.
+        if (activeTrip != null || freeAuthorization) {
             tripAutoStartDone = true
             if (!isTracking) {
                 if (com.rusertech.mobile.ui.common.PermissionHandler.hasFineLocation(context)) {
@@ -518,6 +552,9 @@ fun TrackingScreen(
             title = { Text("Finalizar seguimiento", color = TextPrimary) },
             text = {
                 Text(
+                    if (deviceMode) "Se cierra el código actual: para volver a hacer seguimiento " +
+                        "vas a necesitar un código nuevo del operador. Lo que falta enviar " +
+                        "se sigue enviando." else
                     "Se cierra la sesión actual: el recorrido deja de mostrarse " +
                         "en el mapa y el próximo seguimiento arranca limpio. " +
                         "Los datos ya enviados quedan guardados en la plataforma.",
@@ -527,7 +564,7 @@ fun TrackingScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showEndFreeDialog = false
-                    viewModel.stopTracking()
+                    if (deviceMode) viewModel.endSession(onTripFinished) else viewModel.stopTracking()
                 }) { Text("Finalizar", color = SOSRed, fontWeight = FontWeight.W600) }
             },
             dismissButton = {
@@ -544,20 +581,26 @@ fun TrackingScreen(
     if (showLogoutDialog) {
         AlertDialog(
             onDismissRequest = { showLogoutDialog = false },
-            title = { Text("Cerrar sesión", color = TextPrimary) },
+            title = { Text(if (deviceMode) "Terminar seguimiento" else "Cerrar sesión", color = TextPrimary) },
             text = {
                 Text(
-                    "Se cerrará la sesión de este dispositivo. Lo pendiente sin " +
-                        "sincronizar se intenta enviar y después se borra del teléfono.",
+                    if (deviceMode) "Se cierra el código actual y volvés al ingreso de código. " +
+                        "Lo que falta enviar se sigue enviando." else
+                    "Se cerrará la sesión de este dispositivo. Lo que falte enviar " +
+                        "queda guardado y se envía cuando actives el teléfono.",
                     color = TextSecondary
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     showLogoutDialog = false
-                    viewModel.logout()
-                    onLogout()
-                }) { Text("Cerrar sesión", color = SOSRed) }
+                    if (deviceMode) {
+                        viewModel.endSession(onLogout)
+                    } else {
+                        viewModel.logout()
+                        onLogout()
+                    }
+                }) { Text(if (deviceMode) "Terminar" else "Cerrar sesión", color = SOSRed) }
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutDialog = false }) {
@@ -572,7 +615,14 @@ fun TrackingScreen(
         AlertDialog(
             onDismissRequest = { showEndTripDialog = false },
             title = { Text("Finalizar Viaje", color = TextPrimary) },
-            text = { Text("¿Confirmás que finalizás el viaje? Esta acción no se puede deshacer.", color = TextSecondary) },
+            text = {
+                Text(
+                    if (deviceMode) "¿Confirmás que finalizás el viaje? Para el próximo vas a necesitar un código nuevo. " +
+                        "Sin señal, el cierre se envía apenas vuelva."
+                    else "¿Confirmás que finalizás el viaje? Esta acción no se puede deshacer.",
+                    color = TextSecondary
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showEndTripDialog = false
@@ -618,7 +668,10 @@ fun TrackingScreen(
                     shape = RoundedCornerShape(10.dp),
                     color = WarningAmber.copy(alpha = 0.15f)
                 ) {
-                    Text("Tu API Key no es válida. El tracking sigue activo y guardando localmente.", modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp)
+                    Text(
+                        if (deviceMode) "El servidor no reconoce este teléfono. El seguimiento se sigue guardando; avisá al operador."
+                        else "Tu API Key no es válida. El tracking sigue activo y guardando localmente.",
+                        modifier = Modifier.padding(12.dp), color = WarningAmber, fontSize = 12.sp)
                 }
             }
             // Ubicación del teléfono apagada: no llega ningún fix. Tap → ajustes
@@ -696,7 +749,7 @@ fun TrackingScreen(
                     // B7: abre la confirmación con texto (antes navegaba directo
                     // SIN ejecutar el logout real — la purga nunca corría).
                     if (activeTrip == null) {
-                        IconButton(onClick = { showLogoutDialog = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, "Cerrar sesión", tint = TextSecondary) }
+                        IconButton(onClick = { showLogoutDialog = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, if (deviceMode) "Terminar seguimiento" else "Cerrar sesión", tint = TextSecondary) }
                     }
                 }
             }
@@ -871,7 +924,8 @@ fun TrackingScreen(
             // B7: cambiar de modo sin desloguear — desde Tracking Libre se
             // puede generar un viaje directamente (el camino inverso es
             // Finalizar Viaje, que ya vuelve a la selección de modo).
-            if (activeTrip == null) {
+            // 1.2.0: el viaje lo define el código del operador; no se cambia de modo acá.
+            if (activeTrip == null && !deviceMode) {
                 OutlinedButton(onClick = onNavigateToCreateTrip, modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha = 0.6f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TechGlowCyan)) {
@@ -922,8 +976,9 @@ fun TrackingScreen(
                     }
                 )
                 .then(if (endMode) Modifier.border(1.5.dp, SOSRed, RoundedCornerShape(14.dp)) else Modifier)
-                .clickable(enabled = !accessRevoked) {
+                .clickable(enabled = !accessRevoked || canReactivate) {
                     when {
+                        canReactivate -> showReactivateDialog = true
                         activeTrip != null && isTracking -> showEndTripDialog = true
                         activeTrip != null -> {
                             // Reanudar sin tocar el viaje
@@ -941,6 +996,7 @@ fun TrackingScreen(
                 contentAlignment = Alignment.Center) {
                 Text(
                     when {
+                        canReactivate -> "Volver a activar"
                         accessRevoked -> "Acceso desactivado"
                         activeTrip != null && isTracking -> "Finalizar Viaje"
                         activeTrip != null -> "Reanudar seguimiento"
@@ -949,7 +1005,7 @@ fun TrackingScreen(
                     },
                     fontSize = 15.sp, fontWeight = FontWeight.W600,
                     textAlign = TextAlign.Center,
-                    color = if (accessRevoked) TextMuted else if (!isTracking) IconOnGlow else SOSRed
+                    color = if (canReactivate) TextPrimary else if (accessRevoked) TextMuted else if (!isTracking) IconOnGlow else SOSRed
                 )
             }
         }

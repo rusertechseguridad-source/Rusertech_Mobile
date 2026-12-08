@@ -86,6 +86,13 @@ class EventRepository @Inject constructor(
         // flota (0°N 0°E está en el océano).
         val hasFix = latitude != null && longitude != null &&
             !(latitude == 0.0 && longitude == 0.0)
+        // 1.2.0: seguimiento libre con viaje asignado por la API; patente y
+        // autorización de la fila (R1).
+        val rowTripId = tripId ?: identity.freeTripId
+        val rowPlate = identity.plate.ifBlank { null }
+        val rowAuthorization = identity.authorizationId
+        val rowDocument = identity.documentId.ifBlank { null }
+        val rowDriverState = prefs.driverStateSnapshot()
 
         val entity: EventEntity
         var position = SavedPosition.CURRENT
@@ -97,7 +104,11 @@ class EventRepository @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 notes = notes,
                 metadataJson = encodeMetadata(metadata),
-                tripId = tripId
+                tripId = rowTripId,
+                plate = rowPlate,
+                authorizationId = rowAuthorization,
+                documentId = rowDocument,
+                driverState = rowDriverState
             )
         } else {
             val lastKnown = locationDao.getMostRecent()
@@ -124,7 +135,11 @@ class EventRepository @Inject constructor(
                     timestamp = System.currentTimeMillis(),
                     notes = notes,
                     metadataJson = encodeMetadata(metadata + stale),
-                    tripId = tripId
+                    tripId = rowTripId,
+                    plate = rowPlate,
+                    authorizationId = rowAuthorization,
+                    documentId = rowDocument,
+                    driverState = rowDriverState
                 )
             } else {
                 // Sin ninguna posición previa: encolar hasta el primer fix.
@@ -136,8 +151,12 @@ class EventRepository @Inject constructor(
                         timestamp = System.currentTimeMillis(),
                         notes = notes,
                         metadataJson = encodeMetadata(metadata + ("queuedUntilFix" to "true")),
-                        tripId = tripId,
-                        awaitingFix = true
+                        tripId = rowTripId,
+                        awaitingFix = true,
+                        plate = rowPlate,
+                        authorizationId = rowAuthorization,
+                        documentId = rowDocument,
+                        driverState = rowDriverState
                     )
                 )
                 hasAwaitingFix = true
@@ -148,7 +167,7 @@ class EventRepository @Inject constructor(
 
         val id = dao.insert(entity)
         onSaved?.invoke(position)
-        if (identity.apiKey.isNotBlank()) {
+        if (identity.canSync) {
             // P-13: se agenda ANTES del envío inmediato. Si el proceso muere
             // con el envío colgado (mala señal, hasta ~90 s), el evento sale
             // igual apenas haya red. Si el envío sale, el trabajo no encuentra
@@ -178,7 +197,7 @@ class EventRepository @Inject constructor(
         // Desconocido: el próximo fix vuelve a mirar la base. Escribir false
         // acá podría pisar el true de un evento encolado en este instante.
         hasAwaitingFix = null
-        if (resolved > 0 && identity.apiKey.isNotBlank()) {
+        if (resolved > 0 && identity.canSync) {
             // P-25: el SyncWorker periódico puede no existir (seguimiento
             // nunca iniciado en esta sesión) y tarda hasta 15 min. Se agenda
             // antes de enviar, por si el proceso muere durante el envío.
@@ -218,30 +237,40 @@ class EventRepository @Inject constructor(
     }.onFailure { if (it is CancellationException) throw it }
 
     private suspend fun syncBatch(identity: UserIdentity): Int {
-        if (identity.apiKey.isBlank()) return 0
+        if (!identity.canSync) return 0
         val pending = dao.getUnsynced(30)
         if (pending.isEmpty()) return 0
 
         // Enviar cada evento como un punto de telemetría con Code
         val driverState = prefs.driverStateSnapshot()
-        val payloads = pending.map { it.toHubPayload(identity, driverState) }
-        val response = api.ingestBatch(identity.apiKey, payloads)
+        // 1.2.0: un 422 con `index` descarta ese evento y el resto se reenvía
+        // en el acto (tope: un reenvío por evento del lote).
+        var batch = pending
+        var resends = 0
+        while (batch.isNotEmpty()) {
+        val response = api.ingestBatch(identity.apiKeyHeader, batch.map { it.toHubPayload(identity, driverState) })
         when {
             response.isSuccessful -> {
                 // Antes de marcar: la pantalla pasa de "sin enviar" a "salió
                 // con demora" sin un instante intermedio sin aviso.
-                noteDeliverySuccess(pending)
-                dao.markSynced(pending.map { it.id })
+                noteDeliverySuccess(batch)
+                dao.markSynced(batch.map { it.id })
+                batch = emptyList()
             }
             // I4 — regla §3.1: un 422 NO se reintenta (mismo criterio que
             // telemetría y fotos): cuarentena del lote para no trabar la cola.
+            // 1.2.0: con `index` se descarta solo ese evento (un SOS del mismo
+            // lote no se pierde) y el resto se reenvía enseguida.
             response.code() == 422 -> {
-                response.errorBody()?.close()
-                dao.markSynced(pending.map { it.id })
+                val index = com.rusertech.mobile.util.BatchError.invalidIndex(response.errorBody()?.string(), batch.size)
+                val bad = if (index != null && resends < pending.size) listOf(batch[index]) else batch
+                dao.markSynced(bad.map { it.id })
                 android.util.Log.e(
                     "EventRepository",
-                    "Lote de ${pending.size} eventos DESCARTADO por 422 (payload inválido para el backend). No se reintenta (§3.1)."
+                    "${bad.size} de ${batch.size} eventos DESCARTADOS por 422 (payload inválido para el backend). No se reintenta (§3.1)."
                 )
+                batch = batch - bad.toSet()
+                resends++
             }
             // Error del servidor, 401 o 429: el Result sale en failure para
             // que el SyncWorker reintente con backoff (mismo criterio que la
@@ -264,6 +293,7 @@ class EventRepository @Inject constructor(
                 response.errorBody()?.close()
                 throw IllegalStateException("Sync de eventos falló con HTTP ${response.code()}")
             }
+        }
         }
         dao.purgeSynced(System.currentTimeMillis() - 7 * 86_400_000L)
         return pending.size
@@ -295,7 +325,7 @@ class EventRepository @Inject constructor(
     private suspend fun sendOne(identity: UserIdentity, entity: EventEntity): Boolean =
         try {
             val driverState = prefs.driverStateSnapshot()
-            val resp = api.ingest(identity.apiKey, entity.toHubPayload(identity, driverState))
+            val resp = api.ingest(identity.apiKeyHeader, entity.toHubPayload(identity, driverState))
             if (resp.isSuccessful) {
                 noteDeliverySuccess(listOf(entity))
                 dao.markSynced(listOf(entity.id))
@@ -412,11 +442,11 @@ class EventRepository @Inject constructor(
     /** Convierte un EventEntity al formato HubRawPayload con el Code del evento. */
     private fun EventEntity.toHubPayload(identity: UserIdentity, driverState: String?) = HubRawPayload(
         userAvl = identity.avlUserCode,
-        asset = identity.plate,
+        asset = plate ?: identity.plate,
         // Unificación MobileCode: SIEMPRE el avlUserCode que devolvió el login
         // (antes iba el código de activación y el backend usaba otro valor).
         mobileCode = identity.avlUserCode,
-        driverDni = identity.documentId,
+        driverDni = documentId ?: identity.documentId,
         latitude = latitude,
         longitude = longitude,
         date = Instant.ofEpochMilli(timestamp)
@@ -434,7 +464,8 @@ class EventRepository @Inject constructor(
         code = type,  // MOB_SOS, MOB_CHKPT, MOB_COMM, MOB_INCIDENT, etc.
         shipment = if (notes.isNotBlank()) notes else null,  // Notas van en Shipment
         tripId = tripId,
-        driverState = driverState,
+        authorizationId = authorizationId,
+        driverState = this.driverState ?: driverState,
         // La metadata que la UI captura viaja como objeto JSON real
         // dentro de raw_payload (ver la decisión documentada en HubRawPayload).
         meta = parseMetadata(metadataJson)

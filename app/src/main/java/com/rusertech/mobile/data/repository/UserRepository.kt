@@ -101,29 +101,30 @@ class UserRepository @Inject constructor(
     suspend fun isTrackingSnapshot(): Boolean = prefs.isTrackingSnapshot()
 
     /**
-     * FIX-7 — Logout con purga de pendientes.
+     * FIX-7 — Logout de la identidad 1.1.x.
      *
-     * Los puntos/eventos/fotos pendientes NO llevan identidad propia: el sync
-     * usa la identidad vigente de DataStore. Si un conductor cierra sesión con
-     * pendientes y otro se registra en el mismo teléfono, esos datos se
-     * atribuirían al vehículo del nuevo. Por eso, ANTES de limpiar DataStore:
+     * Desde la v7 cada fila guarda su patente y su DNI (R1): lo pendiente ya
+     * no se atribuye a quien se active después, así que no se borra.
      *
      *  1. Último intento de sync si hay red — best effort, máximo ~10 s.
-     *  2. Borrado de TODO lo no sincronizado (lo que no llegó, se pierde:
-     *     preferible a atribuírselo al conductor equivocado).
+     *  2. Las filas sin patente quedan con la de esta sesión.
      *  3. Cancelación de los works periódicos (ya no hay identidad que usar).
      */
     // NonCancellable: el logout lo lanza un viewModelScope que muere al
-    // navegar a la pantalla de registro. Sin esto, la purga podría quedar por
-    // la mitad (identidad borrada pero pendientes vivos, o al revés).
+    // navegar. Sin esto, el cierre podría quedar por la mitad (identidad
+    // borrada con filas todavía sin patente).
     suspend fun logout() = withContext(NonCancellable) {
         val identity = prefs.snapshot()
+        // 1.2.0: con el teléfono activado (o sin identidad 1.1.x) la cola NO se
+        // purga: es de este teléfono y sube con su credencial (R3), aunque
+        // esté suspendido. Solo la identidad compartida 1.1.x lo necesita.
+        if (identity == null || identity.deviceActivated) return@withContext
 
         // 1) Best effort: empujar lo pendiente antes de perder la identidad.
         //    El cierre de viaje pendiente va PRIMERO (I3): si se purga sin
         //    enviarse, el viaje queda in_progress en el servidor para siempre
         //    y el próximo viaje del vehículo lo adoptaría vía 409.
-        if (identity != null && identity.apiKey.isNotBlank() && networkUtil.isOnline()) {
+        if (identity != null && identity.canSync && networkUtil.isOnline()) {
             withTimeoutOrNull(10_000L) {
                 runCatching { tripRepository.retryPendingTripClose(identity) }
                 runCatching { eventRepository.syncPending(identity) }
@@ -139,18 +140,16 @@ class UserRepository @Inject constructor(
             if (BuildConfig.DEBUG) android.util.Log.d(TAG, "Viaje sin cerrar: tripId=$tripId")
         }
 
-        // 2) Purga total: filas + archivos de foto locales.
-        runCatching {
-            attachmentDao.getAllLocalPaths().forEach { path ->
-                runCatching { File(path).delete() }
-            }
+        // 2) 1.2.0: lo pendiente NO se borra. Cada fila queda con la patente
+        //    y el DNI de esta sesión (R1) y sube cuando se active el teléfono,
+        //    sin atribuírsela a otro conductor. Solo se descartan los
+        //    originales de cámara (no están en la cola).
+        if (identity.plate.isNotBlank()) {
+            locationDao.backfillLegacy(identity.plate, identity.documentId)
+            eventDao.backfillLegacy(identity.plate, identity.documentId)
+            attachmentDao.backfillLegacy(identity.plate, identity.documentId)
         }
-        // M2: también los originales de cámara que pudieran quedar en cache —
-        // son fotos de la carga del conductor que se va.
         runCatching { File(context.cacheDir, "cargo_photos").deleteRecursively() }
-        locationDao.deleteAll()
-        eventDao.deleteAll()
-        attachmentDao.deleteAll()
 
         // 3) Sin identidad no hay nada que sincronizar.
         val wm = WorkManager.getInstance(context)

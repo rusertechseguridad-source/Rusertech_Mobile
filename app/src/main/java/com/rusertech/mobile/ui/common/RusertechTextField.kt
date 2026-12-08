@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -27,6 +28,9 @@ fun RusertechTextField(
     capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
     singleLine: Boolean = true,
     maxLines: Int = 1,
+    // Una línea: la tecla del teclado pasa al campo siguiente. El último campo
+    // del formulario pasa ImeAction.Done para cerrar el teclado.
+    imeAction: ImeAction = if (singleLine) ImeAction.Next else ImeAction.Default,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
@@ -40,7 +44,7 @@ fun RusertechTextField(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             textStyle = TextStyle(fontSize = 15.sp, color = TextPrimary, fontWeight = FontWeight.Normal),
             cursorBrush = SolidColor(TechGlowCyan), singleLine = singleLine, maxLines = maxLines,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, capitalization = capitalization),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, capitalization = capitalization, imeAction = imeAction),
             decorationBox = { inner -> 
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) Text(placeholder, fontSize = 15.sp, color = TextMuted)

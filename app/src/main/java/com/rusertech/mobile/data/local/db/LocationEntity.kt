@@ -25,7 +25,15 @@ data class LocationEntity(
     // staleLocation/staleAgeSeconds (mismo patrón que los eventos sin fix).
     val isHeartbeat: Boolean = false,
     // Antigüedad del fix reutilizado al momento de emitir el heartbeat.
-    val fixAgeSeconds: Long? = null
+    val fixAgeSeconds: Long? = null,
+    // 1.2.0: patente y autorización vigentes al guardar la fila (R1). El
+    // payload usa estas y no las de la identidad al momento de enviar.
+    val plate: String? = null,
+    val authorizationId: String? = null,
+    // DNI del conductor al guardar la fila (no el del que esté activado al enviar).
+    val documentId: String? = null,
+    // Estado operativo declarado al guardar la fila (DriverState).
+    val driverState: String? = null
 ) {
     /**
      * Instante del fix GPS de esta posición (ms UTC). En un punto normal es

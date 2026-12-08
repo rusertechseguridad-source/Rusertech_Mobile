@@ -39,4 +39,8 @@ interface LocationDao {
     /** B3: rastro del recorrido para el mapa (sincronizados o no — viven 24 h). */
     @Query("SELECT * FROM pending_locations WHERE timestamp >= :since ORDER BY timestamp ASC")
     suspend fun getTrackSince(since: Long): List<LocationEntity>
+
+    /** Filas de 1.1.x: quedan con la patente y el DNI de su login (R1). */
+    @Query("UPDATE pending_locations SET plate = COALESCE(plate, :plate), documentId = COALESCE(documentId, :documentId) WHERE plate IS NULL OR documentId IS NULL")
+    suspend fun backfillLegacy(plate: String, documentId: String)
 }

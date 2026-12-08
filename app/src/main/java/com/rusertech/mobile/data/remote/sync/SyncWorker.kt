@@ -19,6 +19,7 @@ class SyncWorker @AssistedInject constructor(
     private val locationRepository: LocationRepository,
     private val eventRepository: EventRepository,
     private val tripRepository: TripRepository,
+    private val deviceRepository: com.rusertech.mobile.data.repository.DeviceRepository,
     private val userPreferences: UserPreferences
 ) : CoroutineWorker(appContext, params) {
     companion object {
@@ -39,6 +40,8 @@ class SyncWorker @AssistedInject constructor(
             // FIX-2: primero el cierre de viaje pendiente (si lo hay) — así los
             // puntos que siguen ya no llevan un tripId que debería estar cerrado.
             tripRepository.retryPendingTripClose(identity)
+            // 1.2.0: cierre de autorización sin confirmar (no corta la cola).
+            if (identity.deviceActivated) deviceRepository.retryPendingAuthClose()
             // Se repite mientras salgan eventos: incluye lo guardado durante
             // el envío anterior y una cola de más de un lote (tope de vueltas).
             var events = eventRepository.syncPending(identity)

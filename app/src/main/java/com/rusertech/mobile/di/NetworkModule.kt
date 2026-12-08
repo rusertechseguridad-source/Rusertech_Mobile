@@ -36,6 +36,8 @@ object NetworkModule {
                 addInterceptor(HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.HEADERS
                     redactHeader("X-Hub-Api-Key")
+                    redactHeader("Authorization")
+                    redactHeader("X-Installation-Id")
                 })
             }
         }.build()
@@ -57,6 +59,14 @@ object NetworkModule {
     // FIX-2: TripApi sale del MISMO Retrofit autenticado que TrackingApi.
     @Provides @Singleton
     fun provideTripApi(retrofit: Retrofit): com.rusertech.mobile.data.remote.api.TripApi = retrofit.create(com.rusertech.mobile.data.remote.api.TripApi::class.java)
+
+    @Provides @Singleton
+    fun provideActivationApi(retrofit: Retrofit): com.rusertech.mobile.data.remote.api.ActivationApi =
+        retrofit.create(com.rusertech.mobile.data.remote.api.ActivationApi::class.java)
+
+    @Provides @Singleton
+    fun provideTripAuthorizationApi(retrofit: Retrofit): com.rusertech.mobile.data.remote.api.TripAuthorizationApi =
+        retrofit.create(com.rusertech.mobile.data.remote.api.TripAuthorizationApi::class.java)
 
     @Provides @Singleton
     fun provideMapApi(json: Json): com.rusertech.mobile.data.remote.api.MapApi {

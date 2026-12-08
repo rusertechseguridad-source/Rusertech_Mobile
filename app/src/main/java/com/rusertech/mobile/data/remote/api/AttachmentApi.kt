@@ -30,7 +30,7 @@ interface AttachmentApi {
     @Multipart
     @POST("api/v1/trips/attachments")
     suspend fun uploadAttachment(
-        @Header("X-Hub-Api-Key") apiKey: String,
+        @Header("X-Hub-Api-Key") apiKey: String?,
         @Part("plate") plate: RequestBody,
         @Part("type") type: RequestBody,
         @Part("driverDocument") driverDocument: RequestBody,

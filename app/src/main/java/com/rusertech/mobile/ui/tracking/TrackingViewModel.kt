@@ -42,6 +42,7 @@ class TrackingViewModel @Inject constructor(
     private val networkUtil: NetworkUtil,
     private val mapApi: MapApi,
     private val sosRepository: SosRepository,
+    private val deviceRepository: com.rusertech.mobile.data.repository.DeviceRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
     val userIdentity = userRepository.userIdentity
@@ -49,6 +50,11 @@ class TrackingViewModel @Inject constructor(
 
     val activeTrip = prefs.activeTrip
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** 1.2.0: hay un código de seguimiento libre canjeado. */
+    val freeAuthorization = prefs.authorization
+        .map { it?.isFree == true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     // FIX-10: estado operativo del conductor, siempre visible en la pantalla.
     // null (sin declarar) se muestra como "En viaje".
@@ -322,11 +328,44 @@ class TrackingViewModel @Inject constructor(
 
             stopTracking()
 
+            // 1.2.0: con el teléfono activado se cierra la autorización (la
+            // API finaliza el viaje). Offline-tolerante, igual que FIX-2.
+            if (identity.deviceActivated) {
+                deviceRepository.closeAuthorization()
+                onSuccess()
+                return@launch
+            }
+
             // FIX-2: cierre offline-tolerante. El repositorio limpia el estado
             // local YA (ActiveTrip + driver_state) y, si la red falla, deja el
             // cierre en PENDING_TRIP_CLOSE para que SyncWorker lo reintente.
             tripRepository.completeTrip(identity, trip.tripId)
             onSuccess()
+        }
+    }
+
+    /**
+     * 1.2.0: terminar el seguimiento libre (o salir sin viaje) cierra la
+     * autorización; para volver a trackear hace falta un código nuevo. No
+     * borra la cola: sigue subiendo con la credencial del teléfono (R3).
+     */
+    fun endSession(onDone: () -> Unit) {
+        stopTracking()
+        viewModelScope.launch {
+            deviceRepository.closeAuthorization()
+            onDone()
+        }
+    }
+
+    /**
+     * 1.2.0: teléfono desactivado (403). Se borra la credencial para pedir la
+     * activación de nuevo; la cola y el cierre pendiente se conservan.
+     */
+    fun reactivate(onDone: () -> Unit) {
+        stopTracking()
+        viewModelScope.launch {
+            prefs.clearDevice()
+            onDone()
         }
     }
 

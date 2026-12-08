@@ -55,9 +55,15 @@ class TripRepository @Inject constructor(
             return Result.failure(Exception(MSG_NEED_NETWORK))
         }
 
+        // 1.2.0: la API toma patente y conductor de la autorización.
+        val device = identity.deviceActivated
+        if (device && identity.authorizationId == null) {
+            return Result.failure(Exception("Ingresá el código del viaje antes de crearlo"))
+        }
         val request = CreateTripRequest(
-            vehicleId = identity.plate,       // patente — el backend resuelve el UUID
-            driverId = identity.documentId,   // DNI — el backend resuelve el UUID
+            vehicleId = if (device) null else identity.plate,      // patente — el backend resuelve el UUID
+            driverId = if (device) null else identity.documentId,  // DNI — el backend resuelve el UUID
+            authorizationID = if (device) identity.authorizationId else null,
             originAddress = originAddress.ifBlank { null },
             destinationAddress = destinationAddress.ifBlank { null },
             cargoType = cargoType.ifBlank { null },
@@ -66,7 +72,7 @@ class TripRepository @Inject constructor(
         )
 
         return try {
-            val response = api.createTrip(identity.apiKey, request)
+            val response = api.createTrip(identity.apiKeyHeader, request)
             when {
                 response.isSuccessful -> {
                     val body = response.body()
@@ -80,6 +86,12 @@ class TripRepository @Inject constructor(
                         ?: return Result.failure(Exception("El vehículo ya tiene un viaje en curso"))
                     val trip = persistActiveTrip(existing.tripId, originAddress, destinationAddress, cargoType)
                     Result.success(trip)
+                }
+                // 1.2.0: la autorización ya no existe o es de otro teléfono.
+                device && response.code() == 404 -> {
+                    response.errorBody()?.close()
+                    userPreferences.setAuthorization(null)
+                    Result.failure(Exception("El código ya no es válido. Tocá \"Cancelar código\" e ingresá uno nuevo."))
                 }
                 else -> {
                     val message = parseMessageFromErrorBody(response.errorBody()?.string())
@@ -128,10 +140,11 @@ class TripRepository @Inject constructor(
      */
     suspend fun refreshActiveTrip() {
         val identity = userPreferences.snapshot() ?: return
-        if (!networkUtil.isOnline() || identity.apiKey.isBlank()) return
+        // 1.2.0: con el teléfono activado lo reemplaza DeviceRepository.reconcileOnStart.
+        if (!networkUtil.isOnline() || identity.deviceActivated || !identity.canSync) return
 
         try {
-            val response = api.getActiveTrip(identity.apiKey, identity.plate)
+            val response = api.getActiveTrip(identity.apiKeyHeader, identity.plate)
             if (!response.isSuccessful) return  // sin red/error: no tocar lo local
 
             val serverTrip = response.body()  // null = sin viaje activo
@@ -170,13 +183,17 @@ class TripRepository @Inject constructor(
         )
         userPreferences.setActiveTrip(trip)
         userPreferences.setDriverState(DriverState.EN_ROUTE.value)  // FIX-10: default al crear
+        // 1.2.0: el viaje queda asociado a la autorización abierta.
+        userPreferences.authorizationSnapshot()
+            ?.takeIf { !it.isFree && it.tripId != tripId }
+            ?.let { userPreferences.setAuthorization(it.copy(tripId = tripId)) }
         return trip
     }
 
     /** true si el backend confirmó el cierre (2xx) o el viaje ya estaba cerrado (404/409). */
     private suspend fun tryCompleteOnServer(identity: UserIdentity, tripId: String): Boolean {
         return try {
-            val response = api.completeTrip(identity.apiKey, tripId)
+            val response = api.completeTrip(identity.apiKeyHeader, tripId)
             when {
                 response.isSuccessful -> true
                 response.code() == 409 || response.code() == 404 -> {
@@ -215,7 +232,8 @@ class TripRepository @Inject constructor(
     }
 
     private fun defaultMessageForCode(code: Int): String = when {
-        code == 401 -> "Credencial inválida. Revisá tu registro."
+        code == 401 -> "El servidor no reconoce este teléfono. Avisá al operador."
+        code == 423 -> "El operador bloqueó este vehículo"
         code == 403 -> "El operador bloqueó este vehículo"
         code == 422 -> "El backend rechazó los datos del viaje"
         code >= 500 -> "Error del servidor, intentá de nuevo"

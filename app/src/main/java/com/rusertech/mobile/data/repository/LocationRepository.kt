@@ -31,12 +31,16 @@ class LocationRepository @Inject constructor(
             accuracy = point.accuracy, speed = point.speed,
             heading = point.heading, altitude = point.altitude,
             battery = point.battery, timestamp = point.timestamp,
-            tripId = point.tripId,
-            isHeartbeat = point.isHeartbeat, fixAgeSeconds = point.fixAgeSeconds
+            tripId = point.tripId ?: identity.freeTripId,
+            isHeartbeat = point.isHeartbeat, fixAgeSeconds = point.fixAgeSeconds,
+            plate = identity.plate.ifBlank { null },
+            authorizationId = identity.authorizationId,
+            documentId = identity.documentId.ifBlank { null },
+            driverState = prefs.driverStateSnapshot()
         )
         val id = dao.insert(entity)
 
-        if (networkUtil.isOnline() && identity.apiKey.isNotBlank()) {
+        if (networkUtil.isOnline() && identity.canSync) {
             tryImmediateSend(identity, entity.copy(id = id))
         }
     }
@@ -50,13 +54,17 @@ class LocationRepository @Inject constructor(
 
     /** Sincroniza lote de ubicaciones pendientes como HubRawPayload. */
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
-        if (identity.apiKey.isBlank()) return@runCatching 0
+        if (!identity.canSync) return@runCatching 0
         val pending = dao.getUnsynced(50)
         if (pending.isEmpty()) return@runCatching 0
 
         val driverState = prefs.driverStateSnapshot()
-        val payloads = pending.map { it.toHubPayload(identity, driverState) }
-        val response = api.ingestBatch(identity.apiKey, payloads)
+        // 1.2.0: un 422 con `index` descarta ese punto y el resto se reenvía
+        // en el acto (tope: un reenvío por punto del lote).
+        var batch = pending
+        var resends = 0
+        while (batch.isNotEmpty()) {
+        val response = api.ingestBatch(identity.apiKeyHeader, batch.map { it.toHubPayload(identity, driverState) })
 
         // TODO (Track 2): Manejar el cierre remoto de viaje desde el dashboard web.
         // Si el operador finaliza el viaje (el TripId enviado ya está cerrado), el backend
@@ -66,24 +74,30 @@ class LocationRepository @Inject constructor(
 
         when {
             response.isSuccessful -> {
-                dao.markSynced(pending.map { it.id })
+                dao.markSynced(batch.map { it.id })
+                batch = emptyList()
             }
             // I4 — regla §3.1: un 422 NO se reintenta. Sin esta rama, un lote
             // inválido (ej.: el operador renombró la patente en la base) se
             // reintentaría cada 15 min PARA SIEMPRE y, como la cola es FIFO,
             // taparía todos los puntos nuevos detrás de él.
+            // 1.2.0: con `index` se descarta solo ese punto y el resto se reenvía enseguida.
             response.code() == 422 -> {
-                response.errorBody()?.close()
-                dao.markSynced(pending.map { it.id })  // cuarentena: no se reenvían
+                val index = com.rusertech.mobile.util.BatchError.invalidIndex(response.errorBody()?.string(), batch.size)
+                val bad = if (index != null && resends < pending.size) listOf(batch[index]) else batch
+                dao.markSynced(bad.map { it.id })  // cuarentena: no se reenvían
                 android.util.Log.e(
                     "LocationRepository",
-                    "Lote de ${pending.size} puntos DESCARTADO por 422 (payload inválido para el backend). No se reintenta (§3.1)."
+                    "${bad.size} de ${batch.size} puntos DESCARTADOS por 422 (payload inválido para el backend). No se reintenta (§3.1)."
                 )
+                batch = batch - bad.toSet()
+                resends++
             }
             else -> {
                 response.errorBody()?.close()
                 throw IllegalStateException("Sync falló con HTTP ${response.code()}")
             }
+        }
         }
 
         dao.purgeSynced(System.currentTimeMillis() - 86_400_000L)
@@ -95,7 +109,7 @@ class LocationRepository @Inject constructor(
     private suspend fun tryImmediateSend(identity: UserIdentity, entity: LocationEntity) {
         try {
             val driverState = prefs.driverStateSnapshot()
-            val resp = api.ingest(identity.apiKey, entity.toHubPayload(identity, driverState))
+            val resp = api.ingest(identity.apiKeyHeader, entity.toHubPayload(identity, driverState))
             if (resp.isSuccessful) dao.markSynced(listOf(entity.id))
         } catch (_: Exception) { /* WorkManager reintentará */ }
     }
@@ -103,11 +117,11 @@ class LocationRepository @Inject constructor(
     /** Convierte una LocationEntity al formato HubRawPayload del backend web. */
     private fun LocationEntity.toHubPayload(identity: UserIdentity, driverState: String?) = HubRawPayload(
         userAvl = identity.avlUserCode,
-        asset = identity.plate,
+        asset = plate ?: identity.plate,
         // Unificación MobileCode: SIEMPRE el avlUserCode que devolvió el login
         // (antes iba el código de activación y el backend usaba otro valor).
         mobileCode = identity.avlUserCode,
-        driverDni = identity.documentId,
+        driverDni = documentId ?: identity.documentId,
         latitude = latitude,
         longitude = longitude,
         date = Instant.ofEpochMilli(timestamp)
@@ -120,7 +134,9 @@ class LocationRepository @Inject constructor(
         code = null,  // Sin evento — es telemetría pura
         shipment = null,
         tripId = tripId,
-        driverState = driverState,
+        authorizationId = authorizationId,
+        // Filas anteriores a la v7 no lo tienen: el estado vigente al enviar.
+        driverState = this.driverState ?: driverState,
         // Telemetría pura viaja sin Meta. El heartbeat se declara: posición
         // reutilizada + antigüedad, mismas claves staleLocation/staleAgeSeconds
         // que usan los eventos emitidos sin fix.

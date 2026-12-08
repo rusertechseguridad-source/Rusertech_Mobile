@@ -31,7 +31,11 @@ class BootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                if (userPreferences.isTrackingSnapshot() && userPreferences.snapshot() != null) {
+                val identity = userPreferences.snapshot()
+                if (userPreferences.isTrackingSnapshot() && identity != null && !identity.canTrack) {
+                    // 1.2.0: sin código canjeado no hay nada que reanudar.
+                    userPreferences.setTracking(false)
+                } else if (userPreferences.isTrackingSnapshot() && identity != null) {
                     // C1: un FGS de ubicación arrancado desde background SIN el
                     // permiso "Permitir todo el tiempo" no recibe NINGÚN fix en
                     // Android 11+ — aparenta trackear con cero datos, que es

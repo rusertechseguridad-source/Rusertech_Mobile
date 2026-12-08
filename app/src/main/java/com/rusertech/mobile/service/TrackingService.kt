@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -52,6 +54,8 @@ class TrackingService : Service() {
     private var identity: UserIdentity? = null
     private var collectJob: Job? = null
     private var authWatchJob: Job? = null
+    private var authorizationWatchJob: Job? = null
+    @Volatile private var stopping = false
     private var lastBatteryAlert = 0L
     // Configuración operativa vigente: snapshot tomado al INICIAR el tracking
     // (remota del último login o defaults locales). Un cambio de configuración
@@ -233,6 +237,7 @@ class TrackingService : Service() {
     }
 
     private fun start() {
+        stopping = false
         if (!serviceScope.isActive) serviceScope = newScope()
         _accessRevoked.value = false
         _credentialWarning.value = false
@@ -252,6 +257,34 @@ class TrackingService : Service() {
             val startIdentity = userPreferences.snapshot()
             identity = startIdentity
             if (startIdentity == null) { stopSelf(); return@launch }
+            // 1.2.0: teléfono activado sin código de viaje canjeado: no hay
+            // patente que reportar. Se apaga la intención para que el
+            // arranque automático no lo reintente.
+            if (!startIdentity.canTrack) {
+                userPreferences.setTracking(false)
+                stopSelf()
+                return@launch
+            }
+            // 1.2.0: la identidad se toma una vez, acá. Si la autorización
+            // guardada deja de ser la de esta identidad (cierre del operador
+            // visto al abrir la app, otro código), se detiene: seguir grabaría
+            // el recorrido con la patente y la autorización anteriores (R1).
+            // Se compara contra la identidad de arranque, no contra el primer
+            // valor observado: un cambio entre ambas lecturas también cuenta.
+            if (startIdentity.deviceActivated) {
+                authorizationWatchJob?.cancel()
+                authorizationWatchJob = serviceScope.launch {
+                    userPreferences.authorization
+                        .map { it?.id to it?.plate }
+                        .distinctUntilChanged()
+                        .collect { (id, plate) ->
+                            if (id != startIdentity.authorizationId || plate != startIdentity.plate) {
+                                android.util.Log.w("TrackingService", "La autorización cambió con el servicio en marcha: se detiene")
+                                mainHandler.post { stop() }
+                            }
+                        }
+                }
+            }
             userPreferences.setTracking(true)
             _isRunning.value = true
             // Configuración operativa: del backend (último login) o defaults.
@@ -663,6 +696,10 @@ class TrackingService : Service() {
     }
 
     private fun stop() {
+        // Una sola vez por sesión: el vigilante de autorización y ACTION_STOP
+        // pueden llegar casi juntos.
+        if (stopping) return
+        stopping = true
         locationManager.stopUpdates()
         _isRunning.value = false; _lastLocation.value = null
         // I1 SIN runBlocking. La garantía de I1 es que esta escritura NO
@@ -685,7 +722,7 @@ class TrackingService : Service() {
             userPreferences.setTrailClearedAt(System.currentTimeMillis())
         }
         cancelHeartbeatAlarm()
-        collectJob?.cancel(); authWatchJob?.cancel()
+        collectJob?.cancel(); authWatchJob?.cancel(); authorizationWatchJob?.cancel()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
@@ -703,6 +740,7 @@ class TrackingService : Service() {
     }
 
     private fun newScope() = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     private fun scheduleSyncWork() {
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()

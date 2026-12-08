@@ -23,8 +23,12 @@ import retrofit2.http.Query
  */
 @Serializable
 data class CreateTripRequest(
-    val vehicleId: String,                  // patente (el backend resuelve el UUID)
-    val driverId: String,                   // DNI (el backend resuelve el UUID)
+    // 1.1.x: patente y DNI (el backend resuelve los UUID). 1.2.0: null, la
+    // API los toma de la autorización.
+    val vehicleId: String? = null,
+    val driverId: String? = null,
+    /** 1.2.0: autorización canjeada (obligatoria con Bearer). */
+    val authorizationID: String? = null,
     val originAddress: String? = null,
     val originLat: Double? = null,          // null = sin geocodificar (la app no geocodifica)
     val originLng: Double? = null,
@@ -52,19 +56,19 @@ data class TripResponse(
 interface TripApi {
     @POST("api/v1/trips")
     suspend fun createTrip(
-        @Header("X-Hub-Api-Key") apiKey: String,
+        @Header("X-Hub-Api-Key") apiKey: String?,
         @Body request: CreateTripRequest
     ): Response<TripResponse>
 
     @POST("api/v1/trips/{tripId}/complete")
     suspend fun completeTrip(
-        @Header("X-Hub-Api-Key") apiKey: String,
+        @Header("X-Hub-Api-Key") apiKey: String?,
         @Path("tripId") tripId: String
     ): Response<TripResponse>
 
     @GET("api/v1/trips/active")
     suspend fun getActiveTrip(
-        @Header("X-Hub-Api-Key") apiKey: String,
+        @Header("X-Hub-Api-Key") apiKey: String?,
         @Query("plate") plate: String
     ): Response<TripResponse?>
 }

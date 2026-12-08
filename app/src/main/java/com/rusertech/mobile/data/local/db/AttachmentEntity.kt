@@ -21,5 +21,11 @@ data class AttachmentEntity(
     // FIX-9: viaje activo al momento de la foto (null = fuera de un viaje).
     val tripId: String? = null,
     val isUploaded: Boolean = false,
-    val remoteUrl: String? = null
+    val remoteUrl: String? = null,
+    // 1.2.0: patente y autorización vigentes al guardar la fila (R1). El
+    // payload usa estas y no las de la identidad al momento de enviar.
+    val plate: String? = null,
+    val authorizationId: String? = null,
+    // DNI del conductor al guardar la fila (no el del que esté activado al enviar).
+    val documentId: String? = null
 )

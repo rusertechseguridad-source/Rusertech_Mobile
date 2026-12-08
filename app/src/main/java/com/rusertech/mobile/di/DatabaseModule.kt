@@ -42,12 +42,24 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        for (table in listOf("pending_locations", "tracking_events", "pending_attachments")) {
+            database.execSQL("ALTER TABLE $table ADD COLUMN plate TEXT")
+            database.execSQL("ALTER TABLE $table ADD COLUMN authorizationId TEXT")
+            database.execSQL("ALTER TABLE $table ADD COLUMN documentId TEXT")
+        }
+        database.execSQL("ALTER TABLE pending_locations ADD COLUMN driverState TEXT")
+        database.execSQL("ALTER TABLE tracking_events ADD COLUMN driverState TEXT")
+    }
+}
+
 @Module @InstallIn(SingletonComponent::class)
 object DatabaseModule {
     @Provides @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "rusertech_db")
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .build()
 
     @Provides fun provideLocationDao(db: AppDatabase): LocationDao = db.locationDao()

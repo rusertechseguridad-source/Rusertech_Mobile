@@ -24,14 +24,38 @@ import com.rusertech.mobile.ui.theme.*
 fun CreateTripScreen(
     onTripCreated: () -> Unit,
     onBack: () -> Unit,
+    /** 1.2.0: sin pantalla anterior (se llegó con un código) se ofrece cancelar el código. */
+    onCodeCancelled: (() -> Unit)? = null,
     viewModel: CreateTripViewModel = hiltViewModel()
 ) {
+    var confirmCancel by remember { mutableStateOf(false) }
+    if (confirmCancel && onCodeCancelled != null) {
+        AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("Cancelar código", color = TextPrimary) },
+            text = { Text("Se cierra el código ingresado y volvés al ingreso de código. Vas a necesitar uno nuevo del operador.", color = TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = { confirmCancel = false; viewModel.cancelCode(onCodeCancelled) }) {
+                    Text("Cancelar código", color = SOSRed)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Seguir", color = TextPrimary) } },
+            containerColor = DeepSpaceTop
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Generar Viaje", fontSize = 18.sp, color = TextPrimary) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Volver", tint = TextPrimary) }
+                    if (onCodeCancelled == null) {
+                        IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Volver", tint = TextPrimary) }
+                    }
+                },
+                actions = {
+                    if (onCodeCancelled != null) {
+                        TextButton(onClick = { confirmCancel = true }) { Text("Cancelar código", color = TextSecondary) }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = DeepSpaceTop)
             )
@@ -43,7 +67,9 @@ fun CreateTripScreen(
                 .fillMaxSize()
                 .background(deepSpaceGradient())
                 .padding(padding)
+                .consumeWindowInsets(padding)
                 .padding(horizontal = 24.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
         ) {
             Spacer(Modifier.height(16.dp))

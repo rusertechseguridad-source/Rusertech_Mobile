@@ -19,8 +19,17 @@ import javax.inject.Inject
 class CreateTripViewModel @Inject constructor(
     private val tripRepository: TripRepository,
     private val eventRepository: EventRepository,
-    private val prefs: UserPreferences
+    private val prefs: UserPreferences,
+    private val deviceRepository: com.rusertech.mobile.data.repository.DeviceRepository
 ) : ViewModel() {
+
+    /** 1.2.0: abandona el código canjeado (cierra la autorización) y vuelve al ingreso. */
+    fun cancelCode(onDone: () -> Unit) {
+        viewModelScope.launch {
+            deviceRepository.closeAuthorization()
+            onDone()
+        }
+    }
 
     companion object {
         // Opciones cerradas del selector de duración (decisión de producto,
@@ -73,7 +82,7 @@ class CreateTripViewModel @Inject constructor(
             networkError = null
             val identity = prefs.snapshot()
             if (identity == null) {
-                networkError = "Sesión no válida. Vuelva a iniciar sesión."
+                networkError = "Este teléfono no está activado. Cerrá y volvé a abrir la app."
                 isLoading = false
                 return@launch
             }

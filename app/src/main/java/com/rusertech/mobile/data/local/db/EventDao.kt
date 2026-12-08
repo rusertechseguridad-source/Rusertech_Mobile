@@ -67,4 +67,8 @@ interface EventDao {
     /** B3: eventos con posición real para marcar sobre el rastro del mapa. */
     @Query("SELECT * FROM tracking_events WHERE timestamp >= :since AND awaitingFix = 0 ORDER BY timestamp ASC")
     suspend fun getEventsSince(since: Long): List<EventEntity>
+
+    /** Filas de 1.1.x: quedan con la patente y el DNI de su login (R1). */
+    @Query("UPDATE tracking_events SET plate = COALESCE(plate, :plate), documentId = COALESCE(documentId, :documentId) WHERE plate IS NULL OR documentId IS NULL")
+    suspend fun backfillLegacy(plate: String, documentId: String)
 }

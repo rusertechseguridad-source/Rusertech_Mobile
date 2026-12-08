@@ -194,8 +194,8 @@ FusedLocationProvider, Foreground Service, osmdroid.
 2. **401 ≠ 403, nunca conflatar**: 401 = key desconocida → la app sigue
    trackeando y muestra banner ámbar. 403 = revocado por el operador → la
    app detiene el tracking.
-3. **422 no se reintenta**: el lote se pone en cuarentena (marcado como
-   enviado + `Log.e`).
+3. **422 no se reintenta**: va a cuarentena (marcado como enviado +
+   `Log.e`) solo el ítem que indica `index`; sin `index`, el lote entero.
 4. Todo código de evento lleva prefijo `MOB_`.
 5. **Nunca bloquear el main thread** (fue ANR dos veces en el Redmi): nada de
    `runBlocking` en el main. Si hace falta garantía de ejecución, se usa el

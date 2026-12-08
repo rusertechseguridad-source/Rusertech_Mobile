@@ -30,4 +30,8 @@ interface AttachmentDao {
     /** FIX-7: purga total en logout — las fotos no llevan identidad propia. */
     @Query("DELETE FROM pending_attachments")
     suspend fun deleteAll()
+
+    /** Filas de 1.1.x: quedan con la patente y el DNI de su login (R1). */
+    @Query("UPDATE pending_attachments SET plate = COALESCE(plate, :plate), documentId = COALESCE(documentId, :documentId) WHERE plate IS NULL OR documentId IS NULL")
+    suspend fun backfillLegacy(plate: String, documentId: String)
 }

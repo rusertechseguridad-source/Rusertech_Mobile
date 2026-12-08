@@ -11,9 +11,12 @@ import androidx.room.RoomDatabase
 //              viaje activo al momento de sacarla).
 // version = 6: isHeartbeat y fixAgeSeconds en pending_locations (heartbeat
 //              de presencia: punto sin fix nuevo con posición reutilizada).
+// version = 7: plate, authorizationId y documentId en las tres colas, y
+//              driverState en puntos y eventos (1.2.0: cada fila viaja con lo
+//              vigente cuando se registró, R1).
 @Database(
     entities = [LocationEntity::class, EventEntity::class, AttachmentEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
