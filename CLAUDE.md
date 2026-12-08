@@ -25,7 +25,7 @@ tradicional. Offline-first. Backend: repo hermano `..\Rusertech_Mobile_API`
 (Next.js en Vercel) contra la base del SaaS.
 
 - Repo: `https://github.com/rusertechseguridad-source/Rusertech_Mobile` (rama `main`)
-- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.1.3 (5)
+- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.2.0 (6)
 - Backend: `BACKEND_BASE_URL = https://rusertechmobileapi.vercel.app/`
   (buildConfigField en `app/build.gradle.kts`)
 - Teléfono de pruebas: Redmi Note 8 (`ginkgo`, serie `15ee0514`), Android 11, MIUI.
@@ -43,7 +43,15 @@ tradicional. Offline-first. Backend: repo hermano `..\Rusertech_Mobile_API`
 
 Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo).
 
-## Estado (07/12/2026)
+## Estado (08/12/2026)
+
+- 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
+  código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
+  (activación, canje, viaje, puntos, migración 6→7 y cierre). APK de debug
+  instalado: SHA-256 `B783FBAC…478033FF`. Reporte
+  `2026-12-08_app_1.2.0_F4_F5.md`. Sin verificar: el teclado en Activación y
+  Generar Viaje, el código libre, el 403 con "Volver a activar" y el cierre
+  sin red.
 
 - A1/A2 (1.1.1) y los arreglos del SOS (`dcc4fc8`: el SOS sin enviar sale
   apenas vuelve la red, "En cola" persistente, pantalla encendida con tope
@@ -66,8 +74,8 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
 
 ## Próximo, en orden
 
-1. Auditor externo: H3 y la mitigación de P-34 (incluye los cambios
-   posteriores a la ronda 3, `2026-12-07_P34_version.md`).
+1. Auditoría con los agentes de H3 y de la mitigación de P-34 (incluye los
+   cambios posteriores a la ronda 3, `2026-12-07_P34_version.md`).
 2. Campo T1–T6 (planilla en `Rusertech_Auditoria\PLANILLA_CAMPO_T1_T6.md`)
    con el APK auditado, sumando un caso H3: parada sin declarar, el conductor
    se aleja caminando más de 50 m → tiene que salir `MOB_STOP` con
@@ -104,7 +112,7 @@ Cada código `MOB_` nuevo se agrega también a `EVENT_LABEL_BY_CODE` en
 ## Auditoría
 
 - Todo cambio en `service/` (`TrackingService`, `LocationManager`,
-  `MotionWindow`) pasa por el auditor externo ANTES del push; el diff va a
+  `MotionWindow`) pasa por los agentes auditores ANTES del push; el diff va a
   `Rusertech_Auditoria\`.
 - Antes de cada commit de código se corre un agente auditor de solo lectura
   (diff + código + Room + base con SELECT); su informe acompaña al diff.
@@ -123,10 +131,14 @@ En corto:
 - Reporte por cambio en `Rusertech_Auditoria\auditorias\AAAA-MM-DD_<tema>.md`
   (con el anexo de cada auditor) y `ESTADO_PARA_AUDITOR_EXTERNO.md` al día. El
   commit cita el reporte.
-- Sin ❌ abiertos se pushea sin esperar al auditor externo, salvo sus gates:
-  SQL a aplicar, F3/F4/F5 y la rotación de claves de F7, el primer APK a un
-  cliente, cambios de toolchain o dependencias, aceptar un ⚠️ de seguridad o
-  de pérdida de datos, y la mudanza al servidor propio.
+- **Desde el 08/12/2026 no hay auditor externo** (decisión de Gustavo): el
+  único auditor es Claude con los agentes `auditor-*`. Sin ❌ abiertos, se
+  pushea con el sí de Gustavo.
+- Los que eran gates del auditor externo ahora los decide Gustavo, de forma
+  explícita y después de la auditoría de los agentes: SQL a aplicar, F3/F4/F5
+  y la rotación de claves de F7, el primer APK a un cliente, cambios de
+  toolchain o dependencias, aceptar un ⚠️ de seguridad o de pérdida de datos,
+  y la mudanza al servidor propio.
 
 ## Comandos (PowerShell, desde la carpeta del repo)
 
