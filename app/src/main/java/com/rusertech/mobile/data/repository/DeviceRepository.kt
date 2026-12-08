@@ -139,7 +139,12 @@ class DeviceRepository @Inject constructor(
             status == 409 -> {
                 prefs.saveActivationId(code)
                 when (authenticate()) {
-                    AuthOutcome.OK -> ActivateResult.Done
+                    AuthOutcome.OK -> {
+                        // Este mismo teléfono ya lo había activado: la selfie
+                        // de ahora queda como foto del conductor.
+                        if (DriverPhoto.save(context, selfieJpeg)) prefs.setDriverPhotoAt(System.currentTimeMillis())
+                        ActivateResult.Done
+                    }
                     // Sin red no se sabe si es este teléfono: se conserva el
                     // código para reintentar, no se lo da por usado.
                     AuthOutcome.OFFLINE -> ActivateResult.Registered(

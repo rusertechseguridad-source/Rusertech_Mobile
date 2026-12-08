@@ -1,0 +1,206 @@
+openapi: 3.1.0
+info:
+  title: Rusertech Mobile · servidor propio
+  version: 1.3.0
+  summary: Métodos del servidor propio que usa la app Android Rusertech Mobile 1.3.0.
+  description: |
+    Contrato entre la app Android **Rusertech Mobile 1.3.0** y el **servidor propio**
+    `https://gps.rusertech.com:20779/` (código y base a cargo de Matías). Reemplaza a la API de
+    Vercel para la app 1.3.0; la 1.2.0 sigue documentada en `docs/openapi.yaml`.
+
+    **Solo figuran los métodos que ya responden en producción** (verificados desde el teléfono el
+    08/12/2026). Los que la app todavía necesita (código por viaje, puntos, eventos, SOS, fotos,
+    cierre) se agregan acá cuando el servidor los tenga: ver "Métodos que faltan".
+
+    La app es agnóstica al servidor: la URL base está en `app/build.gradle.kts`
+    (`BACKEND_BASE_URL`), las rutas en las interfaces de `data/remote/api/` y la lectura de las
+    respuestas en adaptadores tolerantes (`ServerSession`). Cambiar de servidor no toca pantallas,
+    Room ni el servicio de seguimiento.
+
+    ## Autenticación
+
+    1. **Una sola vez por teléfono:** `POST /activate` con el código de activación (UUID) que da el
+       operador, el ID de instalación (`fcmUser`) y la selfie. Sin credencial.
+    2. **Token:** `POST /auth` con `cred = base64("<fcmUser>:<activationID>")`. Sin credencial.
+       Devuelve un JWT (`token`) que vence en `expires_in` segundos (7 días).
+    3. **El resto de los pedidos:** `Authorization: Bearer <token>`.
+
+    Todas las llamadas de la app mandan además `X-App-Version` (versión de la app, informativo).
+
+    La app pide un token nuevo en cada apertura y cuando un pedido con el token responde 401
+    (como mucho una vez por minuto, y solo si el token rechazado sigue siendo el guardado).
+
+    | Código | Significado | Qué hace la app |
+    |---|---|---|
+    | 201 | Teléfono registrado (`/activate`) | Guarda el código cifrado y la selfie y pide el token |
+    | 200 | Token entregado (`/auth`) | Guarda la sesión y sigue al menú |
+    | 401 | Código o credencial inválidos | En `/activate`: "Código inválido o vencido". En `/auth`: no borra nada (401 ≠ 403) |
+    | 403 | A pedir al servidor (P-84): código revocado por el operador | Detiene el seguimiento y vuelve a la activación. Hoy el servidor no lo manda: un código revocado daría 401 y el teléfono seguiría con el token hasta que venza |
+    | 409 | Código ya usado (`/activate`) | Prueba `/auth` por si fue este mismo teléfono; si no, "Este código ya se usó" |
+
+    **Cuidado con "Try it out":** `/activate` gasta el código (después responde 409). Probarlo solo
+    con un código de prueba. `/auth` se puede probar sin riesgo con un teléfono ya activado.
+
+    ## Métodos que faltan
+
+    La app 1.3.0 todavía manda estos pedidos con las rutas de la API anterior y en este servidor
+    no existen (`GET /api/v1/mobile/trip-authorizations/active` respondió 404 el 08/12/2026; el
+    resto no se probó):
+
+    | Uso | Ruta de la API anterior |
+    |---|---|
+    | Canjear el código por viaje o seguimiento libre | `POST /api/v1/mobile/trip-authorizations` |
+    | Autorización vigente | `GET /api/v1/mobile/trip-authorizations/active` |
+    | Cerrar el viaje o seguimiento | `POST /api/v1/mobile/trip-authorizations/{authorizationID}/close` |
+    | Puntos GPS y eventos (incluido el SOS) | `POST /api/v1/telemetry/ingest` y `/ingest/batch` |
+    | Crear, consultar y finalizar viaje | `POST /api/v1/trips`, `GET /api/v1/trips/active`, `POST /api/v1/trips/{tripId}/complete` |
+    | Fotos de carga | `POST /api/v1/trips/attachments` |
+
+    Pendientes del servidor: P-84 y P-85 en `docs/PENDIENTES.md`.
+  contact:
+    name: Rusertech
+servers:
+  - url: https://gps.rusertech.com:20779
+    description: Producción (servidor propio). Certificado Let's Encrypt *.rusertech.com, vence el 03/03/2027.
+tags:
+  - name: Registro del teléfono
+    description: Activación de una sola vez y token de sesión.
+paths:
+  /activate:
+    post:
+      tags: [Registro del teléfono]
+      operationId: activate
+      summary: Activar el teléfono (código + selfie), una sola vez
+      description: |
+        Registra el teléfono contra el código de activación que el operador cargó en la base y
+        guarda la selfie del conductor. Método de la app: `ActivationApi.activate`.
+        Un mismo código sirve una sola vez: el segundo intento responde 409.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateRequest'
+            examples:
+              activacion:
+                summary: Activación normal
+                value:
+                  activationID: 0e0a0b0c-1d2e-7f30-8a41-b52c63d74e85
+                  fcmUser: 9b2f6a3e-4c1d-4e8a-9f7b-2d5c8e1a0b37
+                  selfie: /9j/4AAQSkZJRgABAQAAAQABAAD...
+      responses:
+        '201':
+          description: Teléfono registrado. Cuerpo vacío (`{}`); la app no lo lee.
+        '401':
+          description: Código de activación inválido o vencido. Sin cuerpo.
+        '409':
+          description: El código ya se usó. Sin cuerpo.
+  /auth:
+    post:
+      tags: [Registro del teléfono]
+      operationId: auth
+      summary: Pedir el token de sesión
+      description: |
+        Entrega el token de sesión a partir de la credencial del teléfono ya activado.
+        Método de la app: `ActivationApi.auth`. Se llama al activar, en cada apertura de la app
+        y cuando un pedido con el token responde 401.
+
+        `cred` = base64 del texto `<fcmUser>:<activationID>` (con dos puntos). Sin separador, en
+        otro orden o con el campo `credential`, responde 401 (verificado el 08/12/2026).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthRequest'
+            examples:
+              token:
+                summary: Credencial del ejemplo de /activate
+                value:
+                  cred: OWIyZjZhM2UtNGMxZC00ZThhLTlmN2ItMmQ1YzhlMWEwYjM3OjBlMGEwYjBjLTFkMmUtN2YzMC04YTQxLWI1MmM2M2Q3NGU4NQ==
+      responses:
+        '200':
+          description: Token entregado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+              examples:
+                chofer:
+                  summary: Respuesta real (08/12/2026), con datos de ejemplo
+                  value:
+                    usuario: 9b2f6a3e-4c1d-4e8a-9f7b-2d5c8e1a0b37
+                    nombre: Nombre Apellido
+                    tipo: CH
+                    rol: Chofer
+                    zh: '+00'
+                    token: eyJhbGciOi...
+                    expires_in: 604800
+        '401':
+          description: Credencial inválida (teléfono no activado o `cred` mal armada). Sin cuerpo. Qué responde con un código revocado está a confirmar (P-84; se pidió 403).
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token de `POST /auth`, en `Authorization` de todos los demás pedidos.
+  schemas:
+    ActivateRequest:
+      type: object
+      required: [activationID, fcmUser, selfie]
+      properties:
+        activationID:
+          type: string
+          format: uuid
+          description: Código de activación que da el operador. La app lo manda en minúsculas.
+        fcmUser:
+          type: string
+          format: uuid
+          description: ID de esta instalación, generado por la app la primera vez que se abre (no es Firebase). Queda asociado al conductor.
+        selfie:
+          type: string
+          contentEncoding: base64
+          description: |
+            JPEG de la cámara frontal en base64, sin saltos de línea. Hasta 640 px de lado largo y
+            alrededor de 100 KB (unos 135 KB en base64). La app recorta un óvalo alrededor de la
+            cara y pinta el resto de blanco; si no encuentra la cara, manda la foto entera.
+    AuthRequest:
+      type: object
+      required: [cred]
+      properties:
+        cred:
+          type: string
+          contentEncoding: base64
+          description: base64 de `<fcmUser>:<activationID>`.
+    AuthResponse:
+      type: object
+      description: |
+        Campos que manda hoy el servidor. La app también lee, si llegan, `id`, `foto` (base64),
+        `perfil` (`camion` o `custodia`) y `config` (parámetros de seguimiento); todavía no
+        vienen (P-84). Solo `token` es obligatorio para la app.
+      required: [token]
+      properties:
+        usuario:
+          type: string
+          description: El `fcmUser` del teléfono.
+        nombre:
+          type: string
+          description: Nombre y apellido del conductor. La app lo muestra arriba del menú y del seguimiento.
+        tipo:
+          type: string
+          description: Tipo de usuario (`CH`). Significado a confirmar (P-84); la app todavía no lo usa.
+        rol:
+          type: string
+          description: Rol del usuario (`Chofer`). La app todavía no lo usa.
+        zh:
+          type: string
+          description: Probablemente el huso horario (`+00`). A confirmar (P-84). La app manda las horas en UTC.
+        token:
+          type: string
+          description: 'JWT de la sesión. Va en `Authorization: Bearer`.'
+        expires_in:
+          type: integer
+          description: Segundos de vigencia del token (604800 = 7 días). La app no lo usa; pide uno nuevo en cada apertura y tras un 401.

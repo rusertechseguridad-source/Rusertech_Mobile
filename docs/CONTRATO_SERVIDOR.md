@@ -2,8 +2,10 @@
 
 Servidor: `https://gps.rusertech.com:20779/` (`BACKEND_BASE_URL` en
 `app/build.gradle.kts`). El código del servidor y la base los mantiene
-Matías; este documento es lo que la app espera. Si el servidor cambia algo,
-se actualiza acá primero.
+Matías; este documento resume lo que la app espera. El contrato completo,
+con Swagger, está en `servidor_propio/` (fuente de verdad:
+`servidor_propio/openapi.yaml`). Si el servidor cambia algo, se actualiza
+allá primero.
 
 Certificado verificado el 08/12/2026: Let's Encrypt, `*.rusertech.com` y
 `rusertech.com`, cadena completa, TLS 1.2 y 1.3 (sirve desde Android 8).
@@ -45,7 +47,7 @@ Content-Type: application/json
 
 | Respuesta | Qué hace la app |
 |---|---|
-| 201, sin cuerpo | Guarda el código (cifrado) y la selfie, y llama a `/auth` |
+| 201 (cuerpo `{}`, la app no lo lee) | Guarda el código (cifrado) y la selfie, y llama a `/auth` |
 | 401 | "Código inválido o vencido" |
 | 409 | Prueba `/auth` por si este mismo teléfono ya lo activó (respuesta perdida). Si no, "Este código ya se usó" |
 | 413 | "La foto es muy pesada" |

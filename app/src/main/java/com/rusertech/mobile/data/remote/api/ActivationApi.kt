@@ -12,7 +12,8 @@ import retrofit2.http.POST
  *
  * - `POST /activate` registra el teléfono contra el código de activación que
  *   el operador cargó en la base, con la selfie del conductor. Se hace una
- *   sola vez: 201 sin cuerpo, 401 código inválido, 409 código ya usado.
+ *   sola vez: 201 (cuerpo `{}`, no se lee), 401 código inválido, 409 código
+ *   ya usado.
  * - `POST /auth` entrega el token de sesión (`Authorization: Bearer`) a
  *   partir de la credencial armada con el ID de instalación y el código.
  */
