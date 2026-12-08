@@ -68,8 +68,10 @@ class EventsViewModel @Inject constructor(
 
     fun fireSOS() {
         viewModelScope.launch {
-            val result = sosRepository.fire(silent = false)
-            if (result == SosRepository.Result.NO_IDENTITY) return@launch
+            // Custodia: SOS silencioso, sin vibración ni confirmación (docs/PERFILES.md).
+            val silent = userPreferences.isCustodyProfile()
+            val result = sosRepository.fire(silent)
+            if (result == SosRepository.Result.NO_IDENTITY || silent) return@launch
             sosFeedbackJob?.cancel()
             sosFeedbackJob = viewModelScope.launch {
                 _sosResult.value = result

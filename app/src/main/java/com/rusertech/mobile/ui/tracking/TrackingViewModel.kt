@@ -51,6 +51,14 @@ class TrackingViewModel @Inject constructor(
     val activeTrip = prefs.activeTrip
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val driverName = prefs.driverName
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val driverPhotoAt = prefs.driverPhotoAt
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    /** Perfil de custodia: el SOS no muestra nada en pantalla (docs/PERFILES.md). */
+    val isCustody = prefs.driverProfile.map { it == "custody" }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     /** 1.2.0: hay un código de seguimiento libre canjeado. */
     val freeAuthorization = prefs.authorization
         .map { it?.isFree == true }
@@ -130,10 +138,12 @@ class TrackingViewModel @Inject constructor(
      * el seguimiento detenido: el evento se guarda primero en el teléfono y
      * sale apenas hay red.
      *
-     * @param silent sin vibración ni confirmación en pantalla (custodia).
+     * @param silent sin vibración ni confirmación en pantalla. Por defecto,
+     *   según el perfil: en custodia es siempre silencioso (docs/PERFILES.md).
      */
-    fun fireSos(silent: Boolean = false) {
+    fun fireSos(silent: Boolean? = null) {
         viewModelScope.launch {
+            val silent = silent ?: prefs.isCustodyProfile()
             val result = sosRepository.fire(silent)
             if (result == SosRepository.Result.NO_IDENTITY || silent) return@launch
             sosFeedbackJob?.cancel()

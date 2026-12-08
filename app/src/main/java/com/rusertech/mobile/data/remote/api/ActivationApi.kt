@@ -1,43 +1,33 @@
 package com.rusertech.mobile.data.remote.api
 
 import kotlinx.serialization.Serializable
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
-import retrofit2.http.GET
-import retrofit2.http.Header
 import retrofit2.http.POST
-import retrofit2.http.Path
-
-/** Método 12: pedido de activación del teléfono. Nombres de campo fijados por contrato. */
-@Serializable
-data class ActivationRequest(
-    /** UUID propio de la instalación (no es Firebase). */
-    val fcmUser: String,
-    val documentID: String,
-    val name: String,
-    /** CUIT de la empresa, 11 dígitos. */
-    val tenantID: String
-)
-
-@Serializable
-data class ActivationRequestResponse(val requestID: String)
-
-@Serializable
-data class ActivationDriver(val documentID: String = "", val name: String = "")
 
 /**
- * Método 13. `status` ∈ pending / approved / rejected / expired.
- * `deviceToken` llega solo en `approved` y hasta la primera llamada con Bearer.
+ * 1.3.0: registro del teléfono en el servidor propio. Contrato en
+ * docs/CONTRATO_SERVIDOR.md.
+ *
+ * - `POST /activate` registra el teléfono contra el código de activación que
+ *   el operador cargó en la base, con la selfie del conductor. Se hace una
+ *   sola vez: 201 sin cuerpo, 401 código inválido, 409 código ya usado.
+ * - `POST /auth` entrega el token de sesión (`Authorization: Bearer`) a
+ *   partir de la credencial armada con el ID de instalación y el código.
  */
 @Serializable
-data class ActivationStatus(
-    val status: String,
-    val checkAfterSeconds: Int? = null,
-    val deviceToken: String? = null,
-    val driver: ActivationDriver? = null,
-    val config: OperationalConfigDto? = null,
-    val reason: String? = null
+data class ActivateRequest(
+    /** Código de activación (UUID) que el operador le dio al conductor. */
+    val activationID: String,
+    /** UUID propio de esta instalación (no es Firebase). */
+    val fcmUser: String,
+    /** JPEG de la selfie en base64, sin saltos de línea. */
+    val selfie: String
 )
+
+@Serializable
+data class AuthRequest(val cred: String)
 
 /** Cuerpo de error común de la API (`error`, `reason`, `message`). */
 @Serializable
@@ -49,15 +39,11 @@ data class ApiErrorBody(
     val authorization: TripAuthorization? = null
 )
 
-/** Activación por teléfono (métodos 12 y 13): sin credencial. */
+/** Sin credencial: el AuthInterceptor no agrega el Bearer a estas rutas. */
 interface ActivationApi {
-    @POST("api/v1/mobile/activate")
-    suspend fun activate(@Body request: ActivationRequest): Response<ActivationRequestResponse>
+    @POST("activate")
+    suspend fun activate(@Body request: ActivateRequest): Response<ResponseBody>
 
-    /** Sin el `X-Installation-Id` correcto la API responde 404. */
-    @GET("api/v1/mobile/activate/{requestID}")
-    suspend fun activationStatus(
-        @Header("X-Installation-Id") installationId: String,
-        @Path("requestID") requestId: String
-    ): Response<ActivationStatus>
+    @POST("auth")
+    suspend fun auth(@Body request: AuthRequest): Response<ResponseBody>
 }

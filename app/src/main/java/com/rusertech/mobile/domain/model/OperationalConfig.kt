@@ -31,4 +31,18 @@ data class OperationalConfig(
     val intervalMovingMs: Long get() = intervalMovingSeconds * 1_000L
     val intervalIdleMs: Long get() = intervalIdleSeconds * 1_000L
     val autoResumeMs: Long get() = autoResumeMinutes * 60_000L
+
+    companion object {
+        /**
+         * Defaults del perfil de custodia (docs/PERFILES.md): presencia más
+         * frecuente y paradas detectadas antes. Lo que mande el servidor pisa
+         * cada valor.
+         */
+        val CUSTODY = OperationalConfig(
+            heartbeatIntervalMinutes = 2,
+            stopThresholdMinutes = 3,
+            intervalMovingSeconds = 5,
+            intervalIdleSeconds = 15
+        )
+    }
 }

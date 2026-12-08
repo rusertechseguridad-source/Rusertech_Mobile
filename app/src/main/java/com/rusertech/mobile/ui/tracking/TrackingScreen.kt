@@ -92,6 +92,9 @@ fun TrackingScreen(
     val battery = remember { BatteryUtil.getLevel(context) }
 
     val activeTrip by viewModel.activeTrip.collectAsStateWithLifecycle()
+    val driverName by viewModel.driverName.collectAsStateWithLifecycle()
+    val driverPhotoAt by viewModel.driverPhotoAt.collectAsStateWithLifecycle()
+    val isCustody by viewModel.isCustody.collectAsStateWithLifecycle()
     var showEndTripDialog by remember { mutableStateOf(false) }
     // B7: cerrar sesión con confirmación de texto (el ícono solo no se lee
     // como "salir") — y llamando de verdad a viewModel.logout(): el ícono
@@ -738,6 +741,10 @@ fun TrackingScreen(
                     )
                 }
             }
+            // 1.3.0: foto y nombre del conductor, en una línea chica.
+            com.rusertech.mobile.ui.common.DriverBadge(
+                driverName, driverPhotoAt, Modifier.fillMaxWidth().padding(bottom = 6.dp), reserveSpace = true
+            )
             // Header
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text(if (activeTrip != null) "VIAJE ACTIVO" else "SEGUIMIENTO LIBRE", fontSize = 17.sp, fontWeight = FontWeight.W500, color = if (activeTrip != null) TechGlowCyan else TextPrimary)
@@ -950,8 +957,9 @@ fun TrackingScreen(
             // Pasada la confirmación, un SOS que sigue esperando el GPS se
             // sigue mostrando "En cola · sin GPS": el botón no vuelve a
             // reposo como si ya hubiera salido.
+            // Custodia: el SOS es silencioso, tampoco se muestra "En cola".
             val shownSos = sosResult
-                ?: if (sosAwaitingFix) com.rusertech.mobile.data.repository.SosRepository.Result.QUEUED_NO_POSITION else null
+                ?: if (sosAwaitingFix && !isCustody) com.rusertech.mobile.data.repository.SosRepository.Result.QUEUED_NO_POSITION else null
             val (sosLabel, sosHint) = sosButtonText(
                 shownSos, stringResource(R.string.sos_short), stringResource(R.string.sos_hold_short)
             )

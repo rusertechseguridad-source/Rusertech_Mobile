@@ -7,8 +7,12 @@ import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.ActiveTrip
 import com.rusertech.mobile.data.local.prefs.LocalAuthorization
 import com.rusertech.mobile.data.local.prefs.UserPreferences
+import com.rusertech.mobile.data.remote.api.ActivateRequest
 import com.rusertech.mobile.data.remote.api.ActivationApi
-import com.rusertech.mobile.data.remote.api.ActivationRequest
+import com.rusertech.mobile.data.remote.api.AuthRequest
+import com.rusertech.mobile.data.remote.api.ServerSession
+import com.rusertech.mobile.util.DriverPhoto
+import kotlinx.coroutines.sync.withLock
 import com.rusertech.mobile.data.remote.api.ApiErrorBody
 import com.rusertech.mobile.data.remote.api.CloseAuthorizationRequest
 import com.rusertech.mobile.data.remote.api.TripAuthorization
@@ -26,8 +30,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 1.2.0: activación del teléfono (métodos 12 y 13) y autorización por viaje
- * (métodos 14 a 16). Contrato en docs/METODOS_APP.md.
+ * 1.3.0: registro del teléfono en el servidor propio (/activate y /auth,
+ * docs/CONTRATO_SERVIDOR.md) y autorización por viaje (métodos 14 a 16,
+ * docs/METODOS_APP.md).
  *
  * Reglas:
  *  - R1: cada fila de Room guarda la patente y la autorización con que se
@@ -56,134 +61,175 @@ class DeviceRepository @Inject constructor(
         const val TAG = "DeviceRepository"
         const val MSG_OFFLINE = "Sin conexión, probá de nuevo"
         const val MSG_RATE = "Demasiados intentos, esperá unos minutos"
+        const val MSG_ACTIVATE_FAILED = "No se pudo activar. Intentá de nuevo en un momento."
+        const val AUTH_REUSE_MS = 60_000L
     }
 
     // ------------------------------------------------------------------
-    // Activación
+    // Registro del teléfono (1.3.0, servidor propio)
     // ------------------------------------------------------------------
-
-    suspend fun hasPendingActivation(): Boolean = prefs.activationRequestId() != null
 
     suspend fun hasPendingAuthClose(): Boolean = prefs.pendingAuthCloseSnapshot() != null
 
-    /** Método 12. Éxito = solicitud guardada; la pantalla pasa a la espera. */
-    suspend fun requestActivation(documentId: String, name: String, cuit: String): Result<Unit> = try {
-        val res = activationApi.activate(
-            ActivationRequest(
-                fcmUser = prefs.installationId(),
-                documentID = documentId.trim(),
-                name = name.trim(),
-                tenantID = cuit
+    /** Registrado con /activate pero todavía sin token de /auth. */
+    suspend fun needsAuthRetry(): Boolean = prefs.hasActivationId() && !prefs.isDeviceActivated()
+
+    sealed interface ActivateResult {
+        /** Registrado y con sesión: sigue el menú. */
+        data object Done : ActivateResult
+        data class Failed(val message: String) : ActivateResult
+        /** El servidor registró el teléfono pero todavía no dio el token. */
+        data class Registered(val message: String) : ActivateResult
+    }
+
+    enum class AuthOutcome { OK, UNAUTHORIZED, OFFLINE, NO_CODE }
+
+    /** "Cargar otro código": olvida el registro sin token y vuelve al formulario. */
+    suspend fun forgetActivation() {
+        if (!prefs.isDeviceActivated()) prefs.clearActivationId()
+    }
+
+    /**
+     * `POST /activate` con el código y la selfie y, si el servidor lo acepta,
+     * `POST /auth`. Un 409 puede ser este mismo teléfono (una respuesta
+     * perdida): se prueba /auth antes de darlo por usado.
+     */
+    suspend fun activate(rawCode: String, selfieJpeg: ByteArray): ActivateResult {
+        val code = rawCode.trim().lowercase()
+        if (!networkUtil.isOnline()) return ActivateResult.Failed(MSG_OFFLINE)
+        val status = try {
+            val res = activationApi.activate(
+                ActivateRequest(
+                    activationID = code,
+                    fcmUser = prefs.installationId(),
+                    selfie = java.util.Base64.getEncoder().encodeToString(selfieJpeg)
+                )
             )
-        )
-        val body = res.body()
-        when {
-            res.isSuccessful && body != null && body.requestID.isNotBlank() -> {
-                prefs.setActivationRequestId(body.requestID)
-                Result.success(Unit)
-            }
-            res.code() == 429 -> { res.errorBody()?.close(); Result.failure(Exception(MSG_RATE)) }
-            res.code() == 422 -> Result.failure(Exception(errorMessage(res.errorBody()?.string()) ?: "Datos inválidos"))
-            else -> { res.errorBody()?.close(); Result.failure(Exception(MSG_OFFLINE)) }
+            res.body()?.close()
+            res.errorBody()?.close()
+            res.code()
+        } catch (e: IOException) {
+            return ActivateResult.Failed(MSG_OFFLINE)
+        } catch (e: Exception) {
+            Log.w(TAG, "Activación falló: ${e.javaClass.simpleName}")
+            return ActivateResult.Failed(MSG_ACTIVATE_FAILED)
         }
-    } catch (e: IOException) {
-        Result.failure(Exception(MSG_OFFLINE))
-    } catch (e: Exception) {
-        Log.w(TAG, "Pedido de activación falló: ${e.javaClass.simpleName}")
-        Result.failure(Exception(MSG_OFFLINE))
-    }
-
-    sealed interface ActivationCheck {
-        data class Pending(val checkAfterSeconds: Long?) : ActivationCheck
-        data object Approved : ActivationCheck
-        /** La solicitud ya no sirve: vuelve al formulario con [message]. */
-        data class NeedsNewRequest(val message: String) : ActivationCheck
-        data class Offline(val retryAfterSeconds: Long? = null) : ActivationCheck
-    }
-
-    /** Método 13. Una consulta; la pantalla de espera la repite cada 10 s. */
-    suspend fun checkActivation(): ActivationCheck {
-        val requestId = prefs.activationRequestId()
-            ?: return ActivationCheck.NeedsNewRequest("")
-        return try {
-            val res = activationApi.activationStatus(prefs.installationId(), requestId)
-            if (res.code() == 404) {
-                res.errorBody()?.close()
-                prefs.setActivationRequestId(null)
-                return ActivationCheck.NeedsNewRequest("La solicitud no se encontró. Enviala de nuevo.")
-            }
-            if (res.code() == 429) {
-                val retry = res.headers()["Retry-After"]?.toLongOrNull()
-                res.errorBody()?.close()
-                return ActivationCheck.Offline(retry)
-            }
-            val body = res.body()
-            if (!res.isSuccessful || body == null) {
-                res.errorBody()?.close()
-                return ActivationCheck.Offline()
-            }
-            when (body.status) {
-                "pending" -> ActivationCheck.Pending(body.checkAfterSeconds?.toLong())
-                "approved" -> {
-                    val token = body.deviceToken
-                    if (token.isNullOrBlank()) {
-                        prefs.setActivationRequestId(null)
-                        ActivationCheck.NeedsNewRequest("La activación ya no es válida. Pedí una nueva.")
-                    } else {
-                        onApproved(token, body.driver?.documentID ?: "", body.driver?.name ?: "")
-                        prefs.saveOperationalConfig(body.config)
-                        ActivationCheck.Approved
-                    }
+        return when {
+            status in 200..299 -> {
+                // Si el Keystore falla acá, el próximo ACTIVAR recibe 409 y
+                // recupera el registro por esa vía.
+                try {
+                    prefs.saveActivationId(code)
+                } catch (e: Exception) {
+                    Log.e(TAG, "No se pudo guardar el código: ${e.javaClass.simpleName}")
+                    return ActivateResult.Failed("Teléfono registrado, pero no se pudo guardar el código. Tocá ACTIVAR de nuevo.")
                 }
-                "rejected" -> {
-                    prefs.setActivationRequestId(null)
-                    val reason = body.reason?.takeIf { it.isNotBlank() }
-                    ActivationCheck.NeedsNewRequest(
-                        (if (reason != null) "Solicitud rechazada: ${reason.trimEnd('.')}." else "Solicitud rechazada.") +
-                            " Revisá tus datos y enviá una nueva solicitud."
+                DriverPhoto.save(context, selfieJpeg)
+                prefs.setDriverPhotoAt(System.currentTimeMillis())
+                when (authenticate()) {
+                    AuthOutcome.OK -> ActivateResult.Done
+                    AuthOutcome.OFFLINE -> ActivateResult.Registered(
+                        "Teléfono registrado. Falta validar el ingreso: reintentá cuando haya señal."
+                    )
+                    else -> ActivateResult.Registered(
+                        "Teléfono registrado, pero el servidor todavía no habilitó el ingreso. Reintentá o avisá al operador."
                     )
                 }
-                "expired" -> {
-                    prefs.setActivationRequestId(null)
-                    ActivationCheck.NeedsNewRequest("La solicitud venció. Enviala de nuevo.")
+            }
+            status == 409 -> {
+                prefs.saveActivationId(code)
+                when (authenticate()) {
+                    AuthOutcome.OK -> ActivateResult.Done
+                    // Sin red no se sabe si es este teléfono: se conserva el
+                    // código para reintentar, no se lo da por usado.
+                    AuthOutcome.OFFLINE -> ActivateResult.Registered(
+                        "No se pudo confirmar el código por falta de señal. Reintentá cuando haya conexión."
+                    )
+                    else -> {
+                        prefs.clearActivationId()
+                        ActivateResult.Failed("Este código ya se usó. Pedile uno nuevo al operador.")
+                    }
                 }
-                else -> ActivationCheck.Offline()
+            }
+            status == 401 -> ActivateResult.Failed("Código inválido o vencido. Revisalo o pedile uno nuevo al operador.")
+            status == 413 -> ActivateResult.Failed("La foto es muy pesada. Sacala de nuevo.")
+            status == 429 -> ActivateResult.Failed(MSG_RATE)
+            else -> {
+                Log.w(TAG, "/activate respondió $status")
+                ActivateResult.Failed(MSG_ACTIVATE_FAILED)
+            }
+        }
+    }
+
+    private val authLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastAuthOkAt = 0L
+
+    /**
+     * `POST /auth`: token de sesión con la credencial del teléfono. Se llama
+     * al activar, al abrir la app y cuando un pedido con Bearer da 401.
+     * Un 401 acá no borra nada (401 ≠ 403): el seguimiento sigue guardando.
+     */
+    suspend fun authenticate(rejectedToken: String? = null): AuthOutcome = authLock.withLock {
+        // Varios pedidos seguidos (apertura + un 401 en vuelo) usan el token
+        // recién obtenido en lugar de pedir otro. Tras un 401, solo si ese
+        // token ya no es el que el servidor rechazó [rejectedToken].
+        if (System.currentTimeMillis() - lastAuthOkAt < AUTH_REUSE_MS && prefs.isDeviceActivated()) {
+            if (rejectedToken == null) return@withLock AuthOutcome.OK
+            val current = withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.bearerToken() }
+            if (current != null && current != rejectedToken) return@withLock AuthOutcome.OK
+        }
+        val code = prefs.activationId() ?: return@withLock AuthOutcome.NO_CODE
+        try {
+            val res = activationApi.auth(AuthRequest(ServerSession.credential(prefs.installationId(), code)))
+            when {
+                res.isSuccessful -> {
+                    val session = ServerSession.parse(json, res.body()?.use { it.string() })
+                    if (session == null) {
+                        Log.e(TAG, "/auth respondió ${res.code()} sin token")
+                        AuthOutcome.UNAUTHORIZED
+                    } else {
+                        onSession(session)
+                        lastAuthOkAt = System.currentTimeMillis()
+                        AuthOutcome.OK
+                    }
+                }
+                res.code() == 401 || res.code() == 403 -> { res.errorBody()?.close(); AuthOutcome.UNAUTHORIZED }
+                else -> { res.errorBody()?.close(); AuthOutcome.OFFLINE }
             }
         } catch (e: Exception) {
-            ActivationCheck.Offline()
+            if (e !is IOException) Log.w(TAG, "/auth falló: ${e.javaClass.simpleName}")
+            AuthOutcome.OFFLINE
         }
     }
 
     /**
-     * Credencial aprobada. El requestID se conserva hasta la primera llamada
-     * con Bearer que no dé 401 (P-59, lo borra AuthInterceptor). Las filas de
-     * 1.1.x quedan con la patente de su login y la key compartida se borra.
+     * Sesión nueva. La primera vez, las filas pendientes de una identidad
+     * 1.1.x quedan con su patente y su DNI y suben con el Bearer.
      */
-    private suspend fun onApproved(token: String, documentId: String, driverName: String) =
-        withContext(NonCancellable) {
-            val legacy = prefs.snapshot()?.takeIf { !it.deviceActivated }
-            if (legacy != null) {
-                // Lo pendiente de 1.1.x sale primero con su propia key (puede ser
-                // de otro tenant que el de la activación). Lo que no salga queda
-                // con su patente y su DNI y sube después con el Bearer.
-                if (legacy.canSync && networkUtil.isOnline()) {
-                    kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                        runCatching { eventRepository.syncPending(legacy) }
-                        runCatching { locationRepository.syncPending(legacy) }
-                        runCatching { attachmentRepository.syncPending(legacy) }
-                    }
-                }
-                if (legacy.plate.isNotBlank()) {
-                    locationDao.backfillLegacy(legacy.plate, legacy.documentId)
-                    eventDao.backfillLegacy(legacy.plate, legacy.documentId)
-                    attachmentDao.backfillLegacy(legacy.plate, legacy.documentId)
-                }
+    private suspend fun onSession(session: ServerSession.Session) = withContext(NonCancellable) {
+        val legacy = prefs.snapshot()?.takeIf { !it.deviceActivated }
+        if (legacy != null) {
+            // 1.3.0: la key compartida de 1.1.x no se manda al servidor nuevo
+            // (no la usa y quedaría en sus registros). Las filas quedan con su
+            // patente y su DNI y suben con el Bearer.
+            if (legacy.plate.isNotBlank()) {
+                locationDao.backfillLegacy(legacy.plate, legacy.documentId)
+                eventDao.backfillLegacy(legacy.plate, legacy.documentId)
+                attachmentDao.backfillLegacy(legacy.plate, legacy.documentId)
             }
-            prefs.saveDeviceActivation(token, documentId, driverName)
-            prefs.clearLegacyIdentity()
-            // Lo que quedó en cola sale ya con la credencial del teléfono (R3).
-            com.rusertech.mobile.data.remote.sync.SyncScheduler.enqueueSyncNow(context)
         }
+        prefs.saveSession(session.token, session.name, session.driverId, session.profile)
+        session.config?.let { prefs.saveOperationalConfig(it) }
+        session.photoBase64?.let { b64 ->
+            val bytes = runCatching { java.util.Base64.getMimeDecoder().decode(b64.substringAfter("base64,")) }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty() && DriverPhoto.save(context, bytes)) {
+                prefs.setDriverPhotoAt(System.currentTimeMillis())
+            }
+        }
+        if (legacy != null) prefs.clearLegacyIdentity()
+        // Lo que quedó en cola sale con la sesión nueva (R3).
+        com.rusertech.mobile.data.remote.sync.SyncScheduler.enqueueSyncNow(context)
+    }
 
     // ------------------------------------------------------------------
     // Código de viaje

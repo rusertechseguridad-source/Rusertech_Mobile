@@ -140,7 +140,7 @@ class SosRepository @Inject constructor(
             val previous = repeatGuard.claimOrReuse(key, location != null, saved) ?: break
             val result = previous.await()
             if (result != Result.FAILED) {
-                if (!silent) vibrate()
+                confirmByTouch(silent)
                 saved.complete(reconfirm(result, identity))
                 return
             }
@@ -157,7 +157,7 @@ class SosRepository @Inject constructor(
             tripId = prefs.activeTrip.firstOrNull()?.tripId,
             onSaved = { position ->
                 // La vibración confirma un SOS ya guardado en el teléfono.
-                if (!silent) vibrate()
+                confirmByTouch(silent)
                 if (position == EventRepository.SavedPosition.AWAITING_FIX) {
                     requestFixForQueuedSos(identity)
                 }
@@ -291,9 +291,24 @@ class SosRepository @Inject constructor(
         const val ONE_SHOT_FIX_MAX_CACHE_MS = 30_000L
     }
 
-    private fun vibrate() {
+    /**
+     * Confirmación por vibración. Normal: 300 ms. Silencioso (custodia): un
+     * "clic" corto, como el de una tecla, que el custodio siente en la mano y
+     * que no se oye ni se ve (docs/PERFILES.md).
+     */
+    private fun confirmByTouch(silent: Boolean) {
+        val effect = if (!silent) {
+            VibrationEffect.createOneShot(300, VibrationEffect.DEFAULT_AMPLITUDE)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+        } else {
+            VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE)
+        }
+        vibrate(effect)
+    }
+
+    private fun vibrate(effect: VibrationEffect) {
         try {
-            val effect = VibrationEffect.createOneShot(300, VibrationEffect.DEFAULT_AMPLITUDE)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager)
                     .defaultVibrator.vibrate(effect)

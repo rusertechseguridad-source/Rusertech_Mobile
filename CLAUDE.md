@@ -45,6 +45,17 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
 
 ## Estado (08/12/2026)
 
+- **1.3.0 (7), rama `v1.3.0`:** apunta al servidor propio
+  `https://gps.rusertech.com:20779/` (Matías). Activación de una sola vez con
+  código (UUID) + selfie (`/activate`) y token por `/auth`
+  (`cred = base64("fcmUser:activationID")`, Bearer en el resto). Menú viaje o
+  libre, los dos con código por viaje. Perfiles camión y custodia
+  (`docs/PERFILES.md`). Contrato en `docs/CONTRATO_SERVIDOR.md`; lo que falta
+  del servidor en P-84 y P-85. APKs compilados en `versiones/`. Probado en el
+  Redmi: activación y `/auth`. Sin probar: el recorte de la cara, el SOS de
+  custodia y todo lo de viaje (el servidor todavía no tiene esos métodos).
+  Reporte `2026-12-08_app_1.3.0.md`.
+
 - 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
   código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
   (activación, canje, viaje, puntos, migración 6→7 y cierre). APK de debug

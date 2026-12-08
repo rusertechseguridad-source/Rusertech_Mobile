@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -81,6 +82,15 @@ class UserPreferences @Inject constructor(
         val AUTH_TRIP_ID = stringPreferencesKey("auth_trip_id")
         // Cierre de autorización sin confirmar: "authorizationId|epochMillis".
         val PENDING_AUTH_CLOSE = stringPreferencesKey("pending_auth_close")
+
+        // 1.3.0: registro en el servidor propio. El código de activación se
+        // guarda cifrado: con el ID de instalación arma la credencial de /auth.
+        val ACTIVATION_ID_ENC = stringPreferencesKey("activation_id_enc")
+        val DRIVER_ID = stringPreferencesKey("driver_id")
+        /** "truck" o "custody", según lo cargado en la base para el conductor. */
+        val DRIVER_PROFILE = stringPreferencesKey("driver_profile")
+        /** Momento en que se guardó la foto del conductor (refresca la pantalla). */
+        val DRIVER_PHOTO_AT = androidx.datastore.preferences.core.longPreferencesKey("driver_photo_at")
     }
 
     companion object {
@@ -145,12 +155,59 @@ class UserPreferences @Inject constructor(
         return result
     }
 
-    suspend fun activationRequestId(): String? = context.dataStore.data.first()[Keys.ACTIVATION_REQUEST_ID]
+    // ------------------------------------------------------------------
+    // Código de activación (1.3.0)
+    // ------------------------------------------------------------------
 
-    suspend fun setActivationRequestId(id: String?) {
-        context.dataStore.edit {
-            if (id != null) it[Keys.ACTIVATION_REQUEST_ID] = id else it.remove(Keys.ACTIVATION_REQUEST_ID)
+    /** true si el teléfono quedó registrado con un código (haya o no token). */
+    suspend fun hasActivationId(): Boolean = context.dataStore.data.first()[Keys.ACTIVATION_ID_ENC] != null
+
+    /** Código guardado tras el 201 de /activate (o un 409 propio). */
+    suspend fun saveActivationId(activationId: String) {
+        val enc = withContext(Dispatchers.IO) { SecureStore.encrypt(activationId) }
+        context.dataStore.edit { it[Keys.ACTIVATION_ID_ENC] = enc }
+    }
+
+    /**
+     * Código en claro para armar la credencial de /auth, o null si no hay o
+     * el Keystore no lo puede leer ahora. Una pérdida permanente de la clave
+     * lo borra: hay que activar de nuevo.
+     */
+    suspend fun activationId(): String? = withContext(Dispatchers.IO) {
+        val enc = context.dataStore.data.first()[Keys.ACTIVATION_ID_ENC] ?: return@withContext null
+        when (val r = SecureStore.decrypt(enc)) {
+            is SecureStore.Decrypted.Ok -> r.plain
+            SecureStore.Decrypted.Permanent -> {
+                android.util.Log.e("UserPreferences", "El código de activación guardado no se puede leer")
+                context.dataStore.edit { if (it[Keys.ACTIVATION_ID_ENC] == enc) it.remove(Keys.ACTIVATION_ID_ENC) }
+                null
+            }
+            SecureStore.Decrypted.Transient -> null
         }
+    }
+
+    suspend fun clearActivationId() {
+        context.dataStore.edit { it.remove(Keys.ACTIVATION_ID_ENC) }
+    }
+
+    /** Sesión de /auth: token cifrado, nombre, id y perfil del conductor. */
+    suspend fun saveSession(token: String, driverName: String, driverId: String, profile: String) {
+        saveDeviceActivation(token, documentId = "", driverName = driverName)
+        context.dataStore.edit { prefs ->
+            if (driverId.isNotBlank()) prefs[Keys.DRIVER_ID] = driverId
+            prefs[Keys.DRIVER_PROFILE] = profile
+        }
+    }
+
+    val driverProfile: Flow<String> = context.dataStore.data.map { it[Keys.DRIVER_PROFILE] ?: "truck" }
+        .distinctUntilChanged()
+
+    suspend fun isCustodyProfile(): Boolean = driverProfile.first() == "custody"
+
+    val driverPhotoAt: Flow<Long?> = context.dataStore.data.map { it[Keys.DRIVER_PHOTO_AT] }
+
+    suspend fun setDriverPhotoAt(at: Long?) {
+        context.dataStore.edit { if (at != null) it[Keys.DRIVER_PHOTO_AT] = at else it.remove(Keys.DRIVER_PHOTO_AT) }
     }
 
     /**
@@ -190,10 +247,13 @@ class UserPreferences @Inject constructor(
                 Keys.DEVICE_TOKEN_ENC, Keys.ACTIVATION_REQUEST_ID, Keys.AUTH_ID, Keys.AUTH_PLATE,
                 Keys.AUTH_TYPE, Keys.AUTH_PROFILE, Keys.AUTH_TRIP_ID,
                 Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
-                Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE
+                Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE,
+                Keys.ACTIVATION_ID_ENC, Keys.DRIVER_ID, Keys.DRIVER_PROFILE, Keys.DRIVER_PHOTO_AT,
+                Keys.DRIVER_NAME, Keys.DOCUMENT_ID
             ).forEach { prefs.remove(it) }
             prefs[Keys.IS_TRACKING] = false
         }
+        withContext(Dispatchers.IO) { com.rusertech.mobile.util.DriverPhoto.delete(context) }
         tokenCache = null
         tokenLoaded = true
     }
@@ -281,11 +341,14 @@ class UserPreferences @Inject constructor(
 
     val userIdentity: Flow<UserIdentity?> = context.dataStore.data.map { prefs ->
         val doc = prefs[Keys.DOCUMENT_ID]
-        // 1.2.0: teléfono activado. Patente y autorización solo con un viaje
+        // Teléfono activado. Patente y autorización solo con un viaje
         // abierto; entre viajes la identidad sigue existiendo (la cola sube).
-        if (prefs[Keys.DEVICE_TOKEN_ENC] != null && !doc.isNullOrBlank()) {
+        // 1.3.0: /auth no trae el DNI; sin él, la fila lleva el id del
+        // conductor en el servidor (P-84). La identidad no depende del DNI:
+        // sin identidad el SOS no se guarda.
+        if (prefs[Keys.DEVICE_TOKEN_ENC] != null) {
             return@map UserIdentity(
-                documentId = doc,
+                documentId = doc?.takeIf { it.isNotBlank() } ?: prefs[Keys.DRIVER_ID] ?: "",
                 plate = prefs[Keys.AUTH_PLATE] ?: "",
                 avlUserCode = MOBILE_AVL_USER_CODE,
                 deviceActivated = true,
@@ -435,7 +498,8 @@ class UserPreferences @Inject constructor(
      * que no envió. Si nunca llegó nada, es exactamente el default completo.
      */
     val operationalConfig: Flow<OperationalConfig> = context.dataStore.data.map { prefs ->
-        val d = OperationalConfig()
+        // Los defaults dependen del perfil (docs/PERFILES.md).
+        val d = if (prefs[Keys.DRIVER_PROFILE] == "custody") OperationalConfig.CUSTODY else OperationalConfig()
         OperationalConfig(
             heartbeatIntervalMinutes = prefs[Keys.OP_HEARTBEAT_MIN] ?: d.heartbeatIntervalMinutes,
             stopThresholdMinutes = prefs[Keys.OP_STOP_THRESHOLD_MIN] ?: d.stopThresholdMinutes,

@@ -38,6 +38,7 @@ object NetworkModule {
                     redactHeader("X-Hub-Api-Key")
                     redactHeader("Authorization")
                     redactHeader("X-Installation-Id")
+                    redactHeader("Set-Cookie")
                 })
             }
         }.build()

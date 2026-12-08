@@ -1,110 +1,180 @@
 package com.rusertech.mobile.ui.activation
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rusertech.mobile.data.repository.DeviceRepository
-import com.rusertech.mobile.data.repository.DeviceRepository.ActivationCheck
-import com.rusertech.mobile.util.CuitValidator
-import com.rusertech.mobile.util.IdentityValidator
+import com.rusertech.mobile.data.repository.DeviceRepository.ActivateResult
+import com.rusertech.mobile.data.repository.DeviceRepository.AuthOutcome
+import com.rusertech.mobile.util.ActivationCode
+import com.rusertech.mobile.util.SelfieProcessor
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * Activación del teléfono (métodos 12 y 13): formulario y espera de la
- * aprobación del operador. La pantalla consulta solo mientras está visible.
+ * 1.3.0: registro del teléfono con el código de activación y una selfie
+ * (`POST /activate`), y el primer token (`POST /auth`).
  */
 @HiltViewModel
 class ActivationViewModel @Inject constructor(
-    private val deviceRepository: DeviceRepository
+    private val deviceRepository: DeviceRepository,
+    private val savedState: SavedStateHandle,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
-    var documentId by mutableStateOf(""); private set
-    var name by mutableStateOf(""); private set
-    var cuit by mutableStateOf(""); private set
-    var documentError by mutableStateOf<String?>(null); private set
-    var nameError by mutableStateOf<String?>(null); private set
-    var cuitError by mutableStateOf<String?>(null); private set
-    var message by mutableStateOf<String?>(null); private set
+
+    /** Formulario, guía de la selfie y vista previa de la foto. */
+    enum class Stage { FORM, GUIDE, PREVIEW }
+
+    var stage by mutableStateOf(Stage.FORM); private set
+
+    // El código sobrevive a que el sistema cierre la app con la cámara abierta.
+    var code by mutableStateOf(savedState.get<String>(KEY_CODE) ?: ""); private set
+    var codeError by mutableStateOf<String?>(null); private set
+
+    /** Selfie aceptada por el conductor (miniatura y JPEG a enviar). */
+    var selfieThumb by mutableStateOf<Bitmap?>(null); private set
+    private var selfieJpeg: ByteArray? = null
+
+    /** Foto recién sacada, a aceptar o repetir. */
+    var preview by mutableStateOf<Bitmap?>(null); private set
+    private var previewJpeg: ByteArray? = null
+    var processingPhoto by mutableStateOf(false); private set
+
     var isLoading by mutableStateOf(false); private set
+    var message by mutableStateOf<String?>(null); private set
 
-    /** null = todavía no se sabe; true = hay solicitud enviada y se espera. */
-    var waiting by mutableStateOf<Boolean?>(null); private set
-    var lastCheckAt by mutableLongStateOf(0L); private set
-    var offline by mutableStateOf(false); private set
-    var approved by mutableStateOf(false); private set
-    /** Segundos que pidió la API antes de volver a consultar (429). */
-    var retryAfterSeconds by mutableStateOf<Long?>(null); private set
-
-    private val checkLock = Mutex()
+    /** null = se está viendo; true = registrado, falta el token de /auth. */
+    var registered by mutableStateOf<Boolean?>(null); private set
 
     init {
+        viewModelScope.launch { registered = deviceRepository.needsAuthRetry() }
+    }
+
+    val canActivate: Boolean
+        get() = ActivationCode.isValid(code) && selfieJpeg != null && !isLoading && !processingPhoto
+
+    fun onCodeChange(input: String) {
+        code = ActivationCode.extract(input)
+        savedState[KEY_CODE] = code
+        codeError = ActivationCode.errorOrNull(code)
+        message = null
+    }
+
+    fun openGuide() {
+        message = null
+        cameraDenied = false
+        stage = Stage.GUIDE
+    }
+
+    fun backToForm() {
+        stage = Stage.FORM
+    }
+
+    /** Permiso de cámara negado: la pantalla ofrece abrir los ajustes de la app. */
+    var cameraDenied by mutableStateOf(false); private set
+
+    fun onCameraError(text: String, permissionDenied: Boolean = false) {
+        message = text
+        cameraDenied = permissionDenied
+        stage = Stage.FORM
+    }
+
+    fun onPasteEmpty() {
+        message = "No hay nada copiado. Copiá el código del mensaje del operador."
+    }
+
+    /** Desde "Teléfono registrado": descarta ese código y vuelve al formulario. */
+    fun useAnotherCode() {
         viewModelScope.launch {
-            waiting = deviceRepository.hasPendingActivation()
+            deviceRepository.forgetActivation()
+            message = null
+            registered = false
+            stage = Stage.FORM
         }
     }
 
-    val isValid: Boolean
-        get() = IdentityValidator.isValid(documentId) && name.trim().length >= 3 && CuitValidator.isValid(cuit)
-
-    fun onDocumentChange(input: String) {
-        documentId = input.take(20)
-        documentError = if (documentId.isNotEmpty()) IdentityValidator.errorOrNull(documentId) else null
-        message = null
+    /** La cámara escribió la foto en [uri] (archivo temporal, se borra acá). */
+    fun onPhotoTaken(uri: Uri) {
+        viewModelScope.launch {
+            processingPhoto = true
+            val selfie = withContext(Dispatchers.IO) {
+                SelfieProcessor.process(context, uri).also {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                }
+            }
+            processingPhoto = false
+            if (selfie == null) {
+                message = "No se pudo leer la foto. Sacala de nuevo."
+                stage = Stage.GUIDE
+            } else {
+                preview = selfie.bitmap
+                previewJpeg = selfie.jpeg
+                previewFaceFound = selfie.faceFound
+                stage = Stage.PREVIEW
+            }
+        }
     }
 
-    fun onNameChange(input: String) {
-        name = input.take(80)
-        nameError = null
-        message = null
+    /** false: no se encontró la cara y la foto quedó entera. */
+    var previewFaceFound by mutableStateOf(true); private set
+
+    fun acceptPhoto() {
+        selfieThumb = preview
+        selfieJpeg = previewJpeg
+        preview = null
+        previewJpeg = null
+        stage = Stage.FORM
     }
 
-    fun onCuitChange(input: String) {
-        cuit = input.filter { it.isDigit() || it == '-' }.take(13)
-        cuitError = if (CuitValidator.normalize(cuit).length == 11) CuitValidator.errorOrNull(cuit) else null
-        message = null
+    fun retakePhoto() {
+        preview = null
+        previewJpeg = null
+        stage = Stage.GUIDE
     }
 
-    fun submit() {
-        documentError = IdentityValidator.errorOrNull(documentId)
-        nameError = if (name.trim().length < 3) "Escribí tu nombre y apellido" else null
-        cuitError = CuitValidator.errorOrNull(cuit)
-        if (documentError != null || nameError != null || cuitError != null || isLoading) return
+    fun activate(onDone: () -> Unit) {
+        val jpeg = selfieJpeg
+        if (!ActivationCode.isValid(code)) { codeError = "Pegá el código completo que te dio el operador"; return }
+        if (jpeg == null) { message = "Falta la selfie"; return }
+        if (isLoading) return
         viewModelScope.launch {
             isLoading = true
             message = null
-            val result = deviceRepository.requestActivation(
-                IdentityValidator.normalize(documentId), name.trim(), CuitValidator.normalize(cuit)
-            )
-            isLoading = false
-            if (result.isSuccess) {
-                waiting = true
-                lastCheckAt = System.currentTimeMillis()
-            } else {
-                message = result.exceptionOrNull()?.message ?: "No se pudo enviar"
+            when (val r = deviceRepository.activate(code, jpeg)) {
+                ActivateResult.Done -> onDone()
+                is ActivateResult.Registered -> { registered = true; message = r.message }
+                is ActivateResult.Failed -> message = r.message
             }
+            isLoading = false
         }
     }
 
-    /** Una consulta a la vez (método 13). Devuelve los segundos hasta la próxima. */
-    suspend fun checkOnce(): Long = checkLock.withLock {
-        if (waiting != true || approved) return@withLock 10L
-        when (val r = deviceRepository.checkActivation()) {
-            is ActivationCheck.Pending -> { offline = false; retryAfterSeconds = r.checkAfterSeconds }
-            ActivationCheck.Approved -> { offline = false; approved = true }
-            is ActivationCheck.NeedsNewRequest -> {
-                offline = false
-                waiting = false
-                message = r.message.ifBlank { null }
+    /** Registrado sin token: vuelve a pedir el token a /auth. */
+    fun retryAuth(onDone: () -> Unit) {
+        if (isLoading) return
+        viewModelScope.launch {
+            isLoading = true
+            message = null
+            when (deviceRepository.authenticate()) {
+                AuthOutcome.OK -> onDone()
+                AuthOutcome.OFFLINE -> message = "Sin conexión, probá de nuevo"
+                AuthOutcome.UNAUTHORIZED -> message =
+                    "El servidor todavía no habilitó el ingreso. Avisá al operador y reintentá."
+                AuthOutcome.NO_CODE -> { registered = false; message = "Volvé a cargar el código de activación." }
             }
-            is ActivationCheck.Offline -> { offline = true; retryAfterSeconds = r.retryAfterSeconds }
+            isLoading = false
         }
-        lastCheckAt = System.currentTimeMillis()
-        (retryAfterSeconds ?: 10L).coerceIn(5L, 300L)
     }
+
+    private companion object { const val KEY_CODE = "activation_code" }
 }

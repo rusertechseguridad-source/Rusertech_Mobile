@@ -1,0 +1,132 @@
+# Contrato con el servidor propio (app 1.3.0)
+
+Servidor: `https://gps.rusertech.com:20779/` (`BACKEND_BASE_URL` en
+`app/build.gradle.kts`). El código del servidor y la base los mantiene
+Matías; este documento es lo que la app espera. Si el servidor cambia algo,
+se actualiza acá primero.
+
+Certificado verificado el 08/12/2026: Let's Encrypt, `*.rusertech.com` y
+`rusertech.com`, cadena completa, TLS 1.2 y 1.3 (sirve desde Android 8).
+**Vence el 03/03/2027**: el servidor tiene que tener la renovación automática.
+
+## Flujo
+
+1. El operador carga al conductor en la base con un código de activación
+   (UUID) y su perfil (camión o custodia), y se lo pasa al conductor.
+2. La primera vez, el conductor pega el código, se saca una selfie y toca
+   ACTIVAR → `POST /activate`. Se hace **una sola vez** por teléfono.
+3. La app pide el token → `POST /auth`. Lo vuelve a pedir en cada apertura y
+   cuando un pedido con el token da 401.
+4. Menú: "Generar viaje" o "Seguimiento libre". Los dos piden el código que
+   el operador da para **cada** viaje o seguimiento (métodos 14 a 16 de
+   `METODOS_APP.md`). Al terminar, hace falta un código nuevo.
+
+## `POST /activate`
+
+```http
+POST /activate
+Content-Type: application/json
+
+{
+  "activationID": "0e0a0b0c-1d2e-7f30-8a41-b52c63d74e85",
+  "fcmUser": "9b2f6a3e-4c1d-4e8a-9f7b-2d5c8e1a0b37",
+  "selfie": "<JPEG en base64, sin saltos de línea>"
+}
+```
+
+- `activationID`: el código que cargó el operador, en minúsculas.
+- `fcmUser`: UUID que la app genera la primera vez que se abre y conserva
+  (ID de instalación; no es Firebase). Queda asociado al conductor.
+- `selfie`: JPEG de hasta 640 px de lado largo, alrededor de 100 KB como
+  máximo (unos 135 KB en base64). Se toma con la cámara frontal, con una guía
+  de óvalo y consejos de luz. La app busca la cara (detector de Android) y
+  manda solo un óvalo alrededor de la cabeza con el resto en blanco; si no la
+  encuentra, manda la foto entera.
+
+| Respuesta | Qué hace la app |
+|---|---|
+| 201, sin cuerpo | Guarda el código (cifrado) y la selfie, y llama a `/auth` |
+| 401 | "Código inválido o vencido" |
+| 409 | Prueba `/auth` por si este mismo teléfono ya lo activó (respuesta perdida). Si no, "Este código ya se usó" |
+| 413 | "La foto es muy pesada" |
+| Otro o sin red | Mensaje y reintento a mano |
+
+Si `/activate` dio 201 pero `/auth` falla, la app queda en "Teléfono
+registrado" con un botón para reintentar `/auth`: no vuelve a gastar el código.
+
+## `POST /auth`
+
+```http
+POST /auth
+Content-Type: application/json
+
+{ "cred": "<base64(fcmUser + \":\" + activationID)>" }
+```
+
+Verificado contra el servidor el 08/12/2026: el campo es `cred` y el texto
+es `fcmUser:activationID` con dos puntos. Sin separador, en otro orden o con
+el campo `credential`, responde 401.
+
+| Respuesta | Qué hace la app |
+|---|---|
+| 200 con `token` | Guarda la sesión y sigue |
+| 401 | No borra nada (401 ≠ 403). Al activar: "todavía no habilitó el ingreso"; con sesión vieja: sigue con el token guardado y aviso ámbar |
+| Otro o sin red | Sigue con lo guardado |
+
+Respuesta real del 08/12/2026 (el token es un JWT):
+
+```json
+{
+  "usuario": "<el fcmUser>",
+  "nombre": "Nombre Apellido",
+  "tipo": "CH",
+  "rol": "Chofer",
+  "zh": "+00",
+  "token": "eyJ...",
+  "expires_in": 604800
+}
+```
+
+`expires_in` = 7 días. La app no lo usa: pide un token nuevo en cada
+apertura y cuando un pedido da 401. `tipo`, `rol` y `zh` todavía no se usan
+(P-84).
+
+Respuesta 200 que la app entiende (nombres en español o en inglés; solo
+`token` es obligatorio):
+
+```json
+{
+  "token": "eyJ...",
+  "nombre": "Pedro Lopez",
+  "id": 12345,
+  "foto": "<base64 JPG, PNG o WEBP>",
+  "perfil": "camion | custodia",
+  "config": { "heartbeatIntervalMinutes": 5, "intervalIdleSeconds": 30 }
+}
+```
+
+- `foto`: se muestra chica arriba del menú y del seguimiento. Si no viene, se
+  usa la selfie de la activación.
+- `perfil`: `custodia` / `custody` → custodia; cualquier otro valor o sin el
+  campo → camión. Ver `PERFILES.md`.
+- `config`: los 7 parámetros de `OperationalConfig` (los mismos nombres que
+  el login de 1.1.x). Lo que no venga usa el default del perfil.
+
+Los demás pedidos llevan `Authorization: Bearer <token>`.
+
+## Pendiente de confirmar con el servidor (P-84)
+
+- ~~Formato y campo de `cred`~~: resuelto el 08/12 (`cred`,
+  `fcmUser:activationID`).
+- **Encabezado:** la app usa `Authorization: Bearer` (los apuntes dicen
+  "Authentication").
+- **`/auth` completo:** falta `perfil` (¿`tipo: "CH"` es chofer de camión?
+  ¿qué valor tiene custodia?), el DNI o un id del conductor, patente o
+  vehículo, cliente, teléfono del operador, `foto` y `config` por perfil.
+  Hoy la app guarda los puntos y eventos con el DNI vacío.
+- **`zh`:** ¿huso horario? La app manda las horas en UTC.
+- **409:** confirmar que es "código ya usado".
+- **Resto de los métodos** (código por viaje, puntos, eventos, SOS, fotos,
+  cierre): hoy la app los manda a este servidor con las rutas de la API
+  anterior (`api/v1/mobile/...`). Hasta que existan acá, el teléfono llega al
+  menú pero no puede canjear un código de viaje.

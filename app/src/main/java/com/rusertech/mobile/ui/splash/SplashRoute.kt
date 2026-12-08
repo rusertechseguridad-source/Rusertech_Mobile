@@ -66,6 +66,16 @@ class SplashViewModel @Inject constructor(
             }
             return StartDestination.ACTIVATION
         }
+        // 1.3.0: credencial de la 1.2.0 (servidor anterior) sin código de
+        // activación: no sirve para el servidor nuevo. Se borra (la cola de
+        // Room se conserva) y se activa de nuevo.
+        if (!prefs.hasActivationId()) {
+            prefs.clearDevice()
+            return StartDestination.ACTIVATION
+        }
+        // 1.3.0: token fresco de /auth en cada apertura, sin demorar la
+        // entrada (sin red o con error se sigue con el guardado).
+        appScope.launch { deviceRepository.authenticate() }
         // Con un código abierto se va directo al seguimiento (el SOS no espera
         // a la red) y la consulta al servidor sigue aparte: si el operador lo
         // cerró, la pantalla de seguimiento pasa sola al ingreso de código.

@@ -51,9 +51,9 @@ cambio está en `git log`; acá queda solo la regla vigente.
 - Se dispara manteniéndolo presionado **1 s**; soltar antes cancela.
 - Funciona con o sin viaje y con el seguimiento detenido: se guarda primero en
   el teléfono y sale apenas hay red.
-- **Custodia: modo silencioso** (sin vibración ni confirmación en pantalla).
-  El código ya lo admite (`SosRepository.fire(silent)`); falta el perfil de
-  custodia que lo active.
+- **Custodia: modo silencioso** (sin vibración ni confirmación en pantalla,
+  tampoco "En cola"). Desde 1.3.0 lo activa el perfil que manda el servidor
+  en `/auth` (`PERFILES.md`).
 - **Posición del SOS y de los eventos manuales (A1, app 1.1.1):**
   - Cuenta como actual solo un fix de hasta **2 min**, medido con el reloj
     monotónico del teléfono (no se altera cambiando la hora).
@@ -133,6 +133,25 @@ cambio está en `git log`; acá queda solo la regla vigente.
     demora" puede aparecer después de una actualización, un cierre por error
     o con la red volviendo en los primeros 2 min (P-51).
   - Falta la prueba de campo con el inicio automático apagado y activado.
+
+### Registro del teléfono y perfiles (1.3.0, 08/12/2026)
+
+- Servidor propio `https://gps.rusertech.com:20779/`; Vercel deja de usarse
+  (`CONTRATO_SERVIDOR.md`).
+- El conductor se registra **una sola vez** con el código de activación
+  (UUID) que le da el operador y una selfie con guía de óvalo, sin librería
+  de cámara nueva (cámara del sistema + guía antes + vista previa después).
+- Después, cada viaje y cada seguimiento libre piden su propio código.
+- El perfil (camión o custodia) lo decide la base, no el conductor
+  (`PERFILES.md`).
+- Si `/activate` da 409 y `/auth` no confirma que es este teléfono, el
+  código se da por usado ("Este código ya se usó"); sin señal se conserva
+  para reintentar. Desde "Teléfono registrado" se puede cargar otro código.
+- Un teléfono con la credencial de la 1.2.0 (sin código de activación) se
+  manda a activar de nuevo; la cola de Room se conserva.
+- La 1.2.0 queda guardada en la etiqueta `v1.2.0` y su APK en
+  `Rusertech_Auditoria\evidencia\`. La 1.3.0 reemplaza a la 1.2.0 en el
+  teléfono (misma app, sin instalarlas juntas).
 
 ### Configuración operativa remota
 

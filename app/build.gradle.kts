@@ -28,8 +28,8 @@ android {
         applicationId = "com.rusertech.mobile"
         minSdk = 26
         targetSdk = 36  // Ver Sección 31 — comportamiento edge-to-edge por defecto en API 36+
-        versionCode = 6
-        versionName = "1.2.0"
+        versionCode = 7
+        versionName = "1.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -57,10 +57,10 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
-            buildConfigField("String", "BACKEND_BASE_URL", "\"https://rusertechmobileapi.vercel.app/\"")
+            buildConfigField("String", "BACKEND_BASE_URL", "\"https://gps.rusertech.com:20779/\"")
         }
         release {
-            buildConfigField("String", "BACKEND_BASE_URL", "\"https://rusertechmobileapi.vercel.app/\"")
+            buildConfigField("String", "BACKEND_BASE_URL", "\"https://gps.rusertech.com:20779/\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

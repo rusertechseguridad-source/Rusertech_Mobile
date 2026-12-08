@@ -15,7 +15,7 @@ import com.rusertech.mobile.ui.tripcode.TripCodeScreen
 import com.rusertech.mobile.ui.tripcode.TripCodeViewModel
 
 /**
- * 1.2.0: activación del teléfono → código de viaje → seguimiento. Cada fin
+ * 1.3.0: activación del teléfono (código + selfie) → menú con código → seguimiento. Cada fin
  * de etapa vuelve a "splash", que decide el destino con el estado guardado.
  */
 @Composable

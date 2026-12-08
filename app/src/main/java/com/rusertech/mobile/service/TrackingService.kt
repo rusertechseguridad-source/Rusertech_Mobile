@@ -250,6 +250,24 @@ class TrackingService : Service() {
         authWatchJob = serviceScope.launch {
             launch { authEventBus.accessRevoked.collect { onAccessRevoked() } }
             launch { authEventBus.credentialWarning.collect { onCredentialWarning() } }
+            // Custodia: notificación discreta (docs/PERFILES.md). Se vuelve a
+            // publicar apenas se conoce el perfil o si cambia.
+            launch {
+                userPreferences.driverProfile.collect { profile ->
+                    val custody = profile == "custody"
+                    if (custody != discreetNotification) {
+                        discreetNotification = custody
+                        // En el hilo principal y solo con el servicio vivo: no
+                        // revive una notificación después de detenerse.
+                        withContext(Dispatchers.Main) {
+                            if (!stopping && serviceScope.isActive) {
+                                getSystemService(NotificationManager::class.java)
+                                    .notify(NOTIFICATION_ID, buildNotification(getString(R.string.service_notification_text_active)))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         collectJob?.cancel()
@@ -767,7 +785,15 @@ class TrackingService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
+    /**
+     * Perfil de custodia: título y texto neutros, sin velocidad. Arranca en
+     * true: hasta conocer el perfil se muestra la neutra (un reinicio no
+     * muestra la marca a un custodio); camión pasa a la normal al leerlo.
+     */
+    @Volatile private var discreetNotification = true
+
     private fun buildNotification(content: String): Notification {
+        val discreet = discreetNotification
         val openPending = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -775,7 +801,8 @@ class TrackingService : Service() {
             Intent(this, TrackingService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.service_notification_title)).setContentText(content)
+            .setContentTitle(getString(if (discreet) R.string.service_notification_title_discreet else R.string.service_notification_title))
+            .setContentText(if (discreet) getString(R.string.service_notification_text_discreet) else content)
             .setSmallIcon(R.drawable.ic_notification).setOngoing(true).setSilent(true)
             .setContentIntent(openPending)
             .addAction(R.drawable.ic_notification, getString(R.string.service_notification_action_stop), stopPending)
@@ -783,6 +810,8 @@ class TrackingService : Service() {
     }
 
     private fun updateNotification(speedKmh: Int) {
+        // Discreta: el texto no cambia, no se vuelve a publicar en cada punto.
+        if (discreetNotification) return
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification("${getString(R.string.service_notification_text_active)} · $speedKmh km/h"))
     }

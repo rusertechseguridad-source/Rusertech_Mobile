@@ -88,6 +88,9 @@
     <string name="service_notification_title">Rusertech Mobile</string>
     <string name="service_notification_text_active">Seguimiento activo</string>
     <string name="service_notification_action_stop">Detener</string>
+    <!-- Perfil de custodia: notificación neutra, sin marca ni velocidad (docs/PERFILES.md). -->
+    <string name="service_notification_title_discreet">Servicio activo</string>
+    <string name="service_notification_text_discreet">En funcionamiento</string>
     <string name="error_invalid_dni">El documento debe tener entre 6 y 20 caracteres</string>
     <string name="error_invalid_plate">La patente debe tener entre 6 y 8 caracteres</string>
 </resources>

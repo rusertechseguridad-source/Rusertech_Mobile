@@ -8,7 +8,9 @@ cambia un endpoint, se actualiza allá primero y después se copia acá.
 
 | Archivo | Qué tiene |
 |---|---|
-| [`openapi.yaml`](openapi.yaml) | Contrato OpenAPI 3.1 de la Mobile API |
+| [`CONTRATO_SERVIDOR.md`](CONTRATO_SERVIDOR.md) | 1.3.0: `/activate` y `/auth` del servidor propio, y lo que falta confirmar |
+| [`PERFILES.md`](PERFILES.md) | 1.3.0: diferencias entre camión y custodia |
+| [`openapi.yaml`](openapi.yaml) | Contrato OpenAPI 3.1 de la Mobile API (hasta 1.2.0, Vercel) |
 | [`referencia_api.html`](referencia_api.html) | Referencia navegable offline (métodos, ejemplos, tecnología, Swagger y base). Se abre con doble clic. |
 | [`METODOS_APP.md`](METODOS_APP.md) | Cada método que llama la app: entrada, salida y cómo probarlo con curl |
 | [`BASE_DE_DATOS.md`](BASE_DE_DATOS.md) | Las tablas del flujo mobile y la compatibilidad con el HUB |
