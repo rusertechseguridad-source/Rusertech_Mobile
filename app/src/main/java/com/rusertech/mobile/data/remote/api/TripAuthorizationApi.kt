@@ -37,13 +37,13 @@ data class CloseAuthorizationResponse(
 
 /** Autorización por viaje (métodos 14 a 16). El Bearer lo agrega AuthInterceptor. */
 interface TripAuthorizationApi {
-    @POST("api/v1/mobile/trip-authorizations")
+    @POST(Routes.CODE)
     suspend fun redeem(@Body request: TripAuthorizationRequest): Response<TripAuthorization>
 
     /** Idempotente: 200, 409 y 404 significan "cerrada". */
-    @POST("api/v1/mobile/trip-authorizations/{authorizationID}/close")
+    @POST(Routes.CODE_CLOSE)
     suspend fun close(
-        @Path("authorizationID") authorizationId: String,
+        @Path("id") authorizationId: String,
         @Body request: CloseAuthorizationRequest
     ): Response<CloseAuthorizationResponse>
 
@@ -51,6 +51,6 @@ interface TripAuthorizationApi {
      * Devuelve la autorización o el literal `null`. Se lee como texto porque
      * el conversor no decodifica un `null` en la raíz.
      */
-    @GET("api/v1/mobile/trip-authorizations/active")
+    @GET(Routes.CODE_ACTIVE)
     suspend fun active(): Response<ResponseBody>
 }

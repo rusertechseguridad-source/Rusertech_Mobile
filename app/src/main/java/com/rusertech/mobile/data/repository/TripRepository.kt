@@ -3,6 +3,7 @@ package com.rusertech.mobile.data.repository
 import com.rusertech.mobile.data.local.prefs.ActiveTrip
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.CreateTripRequest
+import com.rusertech.mobile.data.remote.api.HttpContract
 import com.rusertech.mobile.data.remote.api.TripApi
 import com.rusertech.mobile.data.remote.api.TripResponse
 import com.rusertech.mobile.domain.model.DriverState
@@ -87,16 +88,17 @@ class TripRepository @Inject constructor(
                     val trip = persistActiveTrip(existing.tripId, originAddress, destinationAddress, cargoType)
                     Result.success(trip)
                 }
-                // 1.2.0: la autorización ya no existe o es de otro teléfono.
-                device && response.code() == 404 -> {
-                    response.errorBody()?.close()
-                    userPreferences.setAuthorization(null)
-                    Result.failure(Exception("El código ya no es válido. Tocá \"Cancelar código\" e ingresá uno nuevo."))
-                }
                 else -> {
-                    val message = parseMessageFromErrorBody(response.errorBody()?.string())
-                        ?: defaultMessageForCode(response.code())
-                    Result.failure(Exception(message))
+                    val errText = response.errorBody()?.string()
+                    if (device && HttpContract.isContract404(response.code(), errText)) {
+                        // 1.2.0: la autorización ya no existe o es de otro teléfono.
+                        userPreferences.setAuthorization(null)
+                        Result.failure(Exception("El código ya no es válido. Tocá \"Cancelar código\" e ingresá uno nuevo."))
+                    } else {
+                        val message = parseMessageFromErrorBody(errText)
+                            ?: defaultMessageForCode(response.code())
+                        Result.failure(Exception(message))
+                    }
                 }
             }
         } catch (e: IOException) {
@@ -194,16 +196,15 @@ class TripRepository @Inject constructor(
     private suspend fun tryCompleteOnServer(identity: UserIdentity, tripId: String): Boolean {
         return try {
             val response = api.completeTrip(identity.apiKeyHeader, tripId)
+            // Leerlo también cierra el cuerpo.
+            val errText = if (response.isSuccessful) null else response.errorBody()?.string()
             when {
                 response.isSuccessful -> true
-                response.code() == 409 || response.code() == 404 -> {
-                    response.errorBody()?.close()
-                    true  // ya cerrado / no existe: nada que reintentar
-                }
-                else -> {
-                    response.errorBody()?.close()
-                    false
-                }
+                // Ya cerrado o no existe. Un 404 sin el cuerpo de error del
+                // contrato es una ruta que el servidor todavía no tiene: se
+                // reintenta en lugar de descartar el cierre.
+                response.code() == 409 || HttpContract.isContract404(response.code(), errText) -> true
+                else -> false
             }
         } catch (_: Exception) {
             false

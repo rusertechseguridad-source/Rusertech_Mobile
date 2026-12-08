@@ -12,7 +12,7 @@ interface TrackingApi {
      * Autenticación: 1.2.0 con el Bearer del teléfono (lo agrega AuthInterceptor,
      * apiKey = null); 1.1.x con X-Hub-Api-Key (API Key del avl_user mobile).
      */
-    @POST("api/v1/telemetry/ingest")
+    @POST(Routes.POINT)
     suspend fun ingest(
         @Header("X-Hub-Api-Key") apiKey: String?,
         @Body payload: HubRawPayload
@@ -21,7 +21,7 @@ interface TrackingApi {
     /**
      * Envío en lote — múltiples puntos en un solo request.
      */
-    @POST("api/v1/telemetry/ingest/batch")
+    @POST(Routes.POINTS)
     suspend fun ingestBatch(
         @Header("X-Hub-Api-Key") apiKey: String?,
         @Body payload: List<HubRawPayload>

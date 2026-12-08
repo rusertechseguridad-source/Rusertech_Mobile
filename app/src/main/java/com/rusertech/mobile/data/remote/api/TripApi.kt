@@ -54,19 +54,19 @@ data class TripResponse(
 )
 
 interface TripApi {
-    @POST("api/v1/trips")
+    @POST(Routes.TRIP)
     suspend fun createTrip(
         @Header("X-Hub-Api-Key") apiKey: String?,
         @Body request: CreateTripRequest
     ): Response<TripResponse>
 
-    @POST("api/v1/trips/{tripId}/complete")
+    @POST(Routes.TRIP_END)
     suspend fun completeTrip(
         @Header("X-Hub-Api-Key") apiKey: String?,
-        @Path("tripId") tripId: String
+        @Path("id") tripId: String
     ): Response<TripResponse>
 
-    @GET("api/v1/trips/active")
+    @GET(Routes.TRIP_ACTIVE)
     suspend fun getActiveTrip(
         @Header("X-Hub-Api-Key") apiKey: String?,
         @Query("plate") plate: String

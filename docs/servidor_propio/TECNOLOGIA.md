@@ -17,7 +17,7 @@ La app no depende de este servidor en particular. Para cambiar de servidor o de 
 | Qué cambia | Dónde | Qué no se toca |
 |---|---|---|
 | URL base | `BACKEND_BASE_URL` en `app/build.gradle.kts` (debug y release) | Pantallas |
-| Rutas y verbos | Interfaces Retrofit de `data/remote/api/` (`ActivationApi`, `TripAuthorizationApi`, `TrackingApi`, `TripApi`, `AttachmentApi`) | Room y la cola offline |
+| Rutas | Un solo archivo: `data/remote/api/Routes.kt` (rutas cortas, relativas a la URL base). Las interfaces Retrofit las toman de ahí | Room y la cola offline |
 | Lectura de respuestas | Adaptadores tolerantes (`ServerSession.parse`: nombres en español o inglés, campos que faltan) | El servicio de seguimiento |
 | Credencial | `AuthInterceptor` (Bearer) y `ServerSession.credential` | — |
 

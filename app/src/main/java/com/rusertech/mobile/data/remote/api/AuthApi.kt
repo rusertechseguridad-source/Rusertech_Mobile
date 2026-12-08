@@ -46,6 +46,6 @@ interface AuthApi {
      * y con el body pelado Retrofit tiraría HttpException en todos los casos,
      * borrando esa distinción.
      */
-    @POST("api/v1/mobile/login")
+    @POST(Routes.LOGIN)
     suspend fun login(@Body request: LoginRequest): Response<LoginResponse>
 }

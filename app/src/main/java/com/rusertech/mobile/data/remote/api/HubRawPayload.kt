@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
 /**
- * Payload compatible con el endpoint POST /api/v1/telemetry/ingest
+ * Payload compatible con el endpoint de puntos y eventos (Routes.POINT; en la API anterior, POST /api/v1/telemetry/ingest)
  * del backend Rusertech Web. Formato idéntico al que envían los HUB GPS.
  *
  * La app mobile actúa como un HUB más. El campo Asset = patente del vehículo.

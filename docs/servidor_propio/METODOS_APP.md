@@ -12,10 +12,11 @@ Todas las llamadas mandan `X-App-Version` (versión de la app).
 | 1 | `ActivationApi.activate` | POST | `/activate` |
 | 2 | `ActivationApi.auth` | POST | `/auth` |
 
-**Métodos que faltan en este servidor** (la app los manda con las rutas de la API anterior; `GET
-/api/v1/mobile/trip-authorizations/active` respondió 404 el 08/12/2026): canje del código por viaje o seguimiento libre, autorización vigente, cierre,
-puntos GPS y eventos (incluido el SOS), viajes y fotos de carga. Ver la descripción de
-`openapi.yaml` y P-84 en `docs/PENDIENTES.md`.
+**Métodos que faltan en este servidor.** La app ya los llama con rutas cortas propuestas al
+servidor (`code`, `code/active`, `code/{id}/close`, `point`, `points`, `trip`, `trip/active`,
+`trip/{id}/end`, `photo`); hoy responden 404 (`GET /code/active` verificado el 08/12/2026).
+Tabla completa en la descripción de `openapi.yaml`; pendiente en P-84 de `docs/PENDIENTES.md`.
+Todas las rutas de la app están en `data/remote/api/Routes.kt`.
 
 ## 1. Activar el teléfono (código + selfie)
 

@@ -129,6 +129,8 @@ Los demás pedidos llevan `Authorization: Bearer <token>`.
 - **`zh`:** ¿huso horario? La app manda las horas en UTC.
 - **409:** confirmar que es "código ya usado".
 - **Resto de los métodos** (código por viaje, puntos, eventos, SOS, fotos,
-  cierre): hoy la app los manda a este servidor con las rutas de la API
-  anterior (`api/v1/mobile/...`). Hasta que existan acá, el teléfono llega al
-  menú pero no puede canjear un código de viaje.
+  cierre): la app ya los llama con rutas cortas propuestas al servidor
+  (`code`, `code/active`, `code/{id}/close`, `point`, `points`, `trip`,
+  `trip/active`, `trip/{id}/end`, `photo`; todas en
+  `data/remote/api/Routes.kt`). Hoy responden 404: hasta que existan, el
+  teléfono llega al menú pero no puede canjear un código de viaje.

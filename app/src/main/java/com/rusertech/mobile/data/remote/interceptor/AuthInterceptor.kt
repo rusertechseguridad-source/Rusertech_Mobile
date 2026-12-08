@@ -4,6 +4,7 @@ import android.util.Log
 import com.rusertech.mobile.BuildConfig
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.AuthEventBus
+import com.rusertech.mobile.data.remote.api.Routes
 import com.rusertech.mobile.data.repository.DeviceRepository
 import com.rusertech.mobile.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
@@ -41,8 +42,6 @@ class AuthInterceptor @Inject constructor(
 
     private companion object {
         const val TAG = "AuthInterceptor"
-        const val LOGIN_PATH = "/mobile/login"
-        val NO_CREDENTIAL_PATHS = setOf("/activate", "/auth")
         const val REAUTH_MIN_INTERVAL_MS = 60_000L
     }
 
@@ -55,7 +54,7 @@ class AuthInterceptor @Inject constructor(
         if (original.url.host != backendHost) return chain.proceed(original)
 
         val path = original.url.encodedPath
-        val withoutCredential = path.contains(LOGIN_PATH) || path.trimEnd('/') in NO_CREDENTIAL_PATHS
+        val withoutCredential = Routes.matches(path, Routes.NO_CREDENTIAL)
         val builder = original.newBuilder().header("X-App-Version", BuildConfig.VERSION_NAME)
 
         var usedToken: String? = null

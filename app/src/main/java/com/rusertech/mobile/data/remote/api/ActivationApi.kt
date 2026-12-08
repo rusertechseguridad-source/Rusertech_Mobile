@@ -42,9 +42,9 @@ data class ApiErrorBody(
 
 /** Sin credencial: el AuthInterceptor no agrega el Bearer a estas rutas. */
 interface ActivationApi {
-    @POST("activate")
+    @POST(Routes.ACTIVATE)
     suspend fun activate(@Body request: ActivateRequest): Response<ResponseBody>
 
-    @POST("auth")
+    @POST(Routes.AUTH)
     suspend fun auth(@Body request: AuthRequest): Response<ResponseBody>
 }

@@ -28,7 +28,7 @@ interface AttachmentApi {
      * Las partes nullables se omiten del request.
      */
     @Multipart
-    @POST("api/v1/trips/attachments")
+    @POST(Routes.PHOTO)
     suspend fun uploadAttachment(
         @Header("X-Hub-Api-Key") apiKey: String?,
         @Part("plate") plate: RequestBody,

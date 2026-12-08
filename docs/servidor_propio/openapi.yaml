@@ -43,18 +43,30 @@ info:
 
     ## Métodos que faltan
 
-    La app 1.3.0 todavía manda estos pedidos con las rutas de la API anterior y en este servidor
-    no existen (`GET /api/v1/mobile/trip-authorizations/active` respondió 404 el 08/12/2026; el
-    resto no se probó):
+    Rutas cortas propuestas al servidor: la app 1.3.0 ya las usa y hoy responden 404
+    (`GET /code/active` verificado el 08/12/2026):
 
-    | Uso | Ruta de la API anterior |
-    |---|---|
-    | Canjear el código por viaje o seguimiento libre | `POST /api/v1/mobile/trip-authorizations` |
-    | Autorización vigente | `GET /api/v1/mobile/trip-authorizations/active` |
-    | Cerrar el viaje o seguimiento | `POST /api/v1/mobile/trip-authorizations/{authorizationID}/close` |
-    | Puntos GPS y eventos (incluido el SOS) | `POST /api/v1/telemetry/ingest` y `/ingest/batch` |
-    | Crear, consultar y finalizar viaje | `POST /api/v1/trips`, `GET /api/v1/trips/active`, `POST /api/v1/trips/{tripId}/complete` |
-    | Fotos de carga | `POST /api/v1/trips/attachments` |
+    | Uso | Ruta que ya usa la app (propuesta) | Equivalente en la API anterior |
+    |---|---|---|
+    | Canjear el código por viaje o seguimiento libre | `POST /code` | `POST /api/v1/mobile/trip-authorizations` |
+    | Autorización vigente | `GET /code/active` | `GET /api/v1/mobile/trip-authorizations/active` |
+    | Cerrar el viaje o seguimiento | `POST /code/{id}/close` | `POST /api/v1/mobile/trip-authorizations/{authorizationID}/close` |
+    | Un punto GPS o un evento (incluido el SOS) | `POST /point` | `POST /api/v1/telemetry/ingest` |
+    | Lote de la cola offline | `POST /points` | `POST /api/v1/telemetry/ingest/batch` |
+    | Crear un viaje | `POST /trip` | `POST /api/v1/trips` |
+    | Viaje en curso de una patente | `GET /trip/active?plate=` | `GET /api/v1/trips/active` |
+    | Finalizar un viaje | `POST /trip/{id}/end` | `POST /api/v1/trips/{tripId}/complete` |
+    | Foto de carga | `POST /photo` (multipart) | `POST /api/v1/trips/attachments` |
+
+    Los cuerpos y las respuestas son los de la API anterior (`docs/openapi.yaml`) hasta que el
+    servidor defina los suyos. Si el servidor implementa estas rutas cortas, la app funciona sin
+    un APK nuevo; si elige otras, se cambian en un solo archivo (`Routes.kt`).
+
+    **Regla para el 404 de los métodos nuevos:** cuando el recurso no existe (código, autorización
+    o viaje), el servidor responde 404 con el cuerpo `{"error":"not_found","message":"..."}`. La
+    app solo da algo por cerrado o borra estado local con ese cuerpo exacto. Un 404 sin cuerpo (lo
+    que responde hoy una ruta que el servidor no tiene) o con el JSON genérico de un framework
+    (`"error":"Not Found"`) se toma como error pasajero y se reintenta.
 
     Pendientes del servidor: P-84 y P-85 en `docs/PENDIENTES.md`.
   contact:

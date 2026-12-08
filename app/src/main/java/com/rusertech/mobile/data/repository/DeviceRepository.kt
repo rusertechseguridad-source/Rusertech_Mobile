@@ -10,6 +10,7 @@ import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.ActivateRequest
 import com.rusertech.mobile.data.remote.api.ActivationApi
 import com.rusertech.mobile.data.remote.api.AuthRequest
+import com.rusertech.mobile.data.remote.api.HttpContract
 import com.rusertech.mobile.data.remote.api.ServerSession
 import com.rusertech.mobile.util.DriverPhoto
 import kotlinx.coroutines.sync.withLock
@@ -275,7 +276,14 @@ class DeviceRepository @Inject constructor(
                         RedeemResult.Failed(err?.message ?: "Ese código ya se usó")
                     }
                 }
-                res.code() == 404 -> { res.errorBody()?.close(); RedeemResult.Failed("Código inválido o vencido") }
+                res.code() == 404 -> {
+                    if (HttpContract.isContract404(404, res.errorBody()?.string())) {
+                        RedeemResult.Failed("Código inválido o vencido")
+                    } else {
+                        // Ruta inexistente: el servidor todavía no tiene el método.
+                        RedeemResult.Failed("El servidor todavía no habilita los viajes. Avisá al operador.")
+                    }
+                }
                 res.code() == 423 -> RedeemResult.Failed(
                     errorMessage(res.errorBody()?.string()) ?: "El operador bloqueó este vehículo"
                 )
@@ -353,11 +361,13 @@ class DeviceRepository @Inject constructor(
         val (id, closedAt) = prefs.pendingAuthCloseSnapshot() ?: return true
         return try {
             val res = tripAuthApi.close(id, CloseAuthorizationRequest(Instant.ofEpochMilli(closedAt).toString()))
-            res.errorBody()?.close()
+            val errText = res.errorBody()?.string()
             lastCloseCode = res.code()
             when {
-                // 200 = cerrada; 409 = ya estaba cerrada; 404 = no existe o es de otro teléfono.
-                res.isSuccessful || res.code() == 409 || res.code() == 404 -> {
+                // 200 = cerrada; 409 = ya estaba cerrada; 404 del contrato = no
+                // existe o es de otro teléfono. Un 404 sin el cuerpo de error es
+                // una ruta que el servidor todavía no tiene: se reintenta.
+                res.isSuccessful || res.code() == 409 || HttpContract.isContract404(res.code(), errText) -> {
                     prefs.setPendingAuthClose(null)
                     true
                 }
