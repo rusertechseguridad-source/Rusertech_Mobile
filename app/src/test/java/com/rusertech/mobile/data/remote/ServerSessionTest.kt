@@ -50,4 +50,15 @@ class ServerSessionTest {
         val s = ServerSession.parse(json, """{"token":"t","config":{"intervalIdleSeconds":15}}""")!!
         assertEquals(15, s.config?.intervalIdleSeconds)
     }
+
+    @Test
+    fun `assetID del 201 de activate`() {
+        assertEquals("1234", ServerSession.parseAssetId(json, """{"assetID":1234}"""))
+        assertEquals("AB-9", ServerSession.parseAssetId(json, """{"assetID":"AB-9"}"""))
+        assertNull(ServerSession.parseAssetId(json, "{}"))
+        assertNull(ServerSession.parseAssetId(json, ""))
+        assertNull(ServerSession.parseAssetId(json, null))
+        assertNull(ServerSession.parseAssetId(json, """{"assetID":null}"""))
+        assertNull(ServerSession.parseAssetId(json, "<html></html>"))
+    }
 }

@@ -40,7 +40,7 @@ sola vez** por teléfono.
 
 | Código | Mensaje al conductor | Efecto |
 |---|---|---|
-| 201 | — | Guarda el código cifrado (Keystore) y la selfie, y llama al método 2 |
+| 201 | `{"assetID": 1234}` | Guarda el código cifrado (Keystore), el `assetID` y la selfie, y llama al método 2 |
 | 401 | "Código inválido o vencido" | Queda en la pantalla de activación |
 | 409 | — | Llama al método 2 por si este mismo teléfono ya lo activó. Si da 200, sigue; sin señal, "Reintentá cuando haya conexión"; si no, "Este código ya se usó" |
 | Sin red | "Sin conexión" | Queda en la pantalla, con el código y la selfie cargados |
@@ -70,7 +70,7 @@ Si el método 1 dio 201 pero el 2 falla, la app queda en "Teléfono registrado" 
 
 | Código | Significado |
 |---|---|
-| 201 | Teléfono registrado. Cuerpo vacío (`{}`). |
+| 201 | Teléfono registrado. Cuerpo `{"assetID": 1234}`. |
 | 401 | Código inválido o vencido. Sin cuerpo. |
 | 409 | El código ya se usó. Sin cuerpo. |
 

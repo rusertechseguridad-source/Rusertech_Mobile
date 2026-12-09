@@ -87,6 +87,11 @@ class UserPreferences @Inject constructor(
         // guarda cifrado: con el ID de instalación arma la credencial de /auth.
         val ACTIVATION_ID_ENC = stringPreferencesKey("activation_id_enc")
         val DRIVER_ID = stringPreferencesKey("driver_id")
+        /**
+         * `assetID` que devuelve el 201 de /activate: segunda clave que el
+         * servidor genera al activar. Cifrado con Keystore, como el código.
+         */
+        val ASSET_ID_ENC = stringPreferencesKey("asset_id_enc")
         /** "truck" o "custody", según lo cargado en la base para el conductor. */
         val DRIVER_PROFILE = stringPreferencesKey("driver_profile")
         /** Momento en que se guardó la foto del conductor (refresca la pantalla). */
@@ -186,8 +191,20 @@ class UserPreferences @Inject constructor(
         }
     }
 
+    /** null lo borra: un registro nuevo sin assetID no hereda el anterior. */
+    suspend fun saveAssetId(assetId: String?) {
+        val enc = assetId?.let { withContext(Dispatchers.IO) { SecureStore.encrypt(it) } }
+        context.dataStore.edit { if (enc != null) it[Keys.ASSET_ID_ENC] = enc else it.remove(Keys.ASSET_ID_ENC) }
+    }
+
+    /** assetID en claro, o null si no hay o el Keystore no lo puede leer. */
+    suspend fun assetId(): String? = withContext(Dispatchers.IO) {
+        val enc = context.dataStore.data.first()[Keys.ASSET_ID_ENC] ?: return@withContext null
+        (SecureStore.decrypt(enc) as? SecureStore.Decrypted.Ok)?.plain
+    }
+
     suspend fun clearActivationId() {
-        context.dataStore.edit { it.remove(Keys.ACTIVATION_ID_ENC) }
+        context.dataStore.edit { it.remove(Keys.ACTIVATION_ID_ENC); it.remove(Keys.ASSET_ID_ENC) }
     }
 
     /** Sesión de /auth: token cifrado, nombre, id y perfil del conductor. */
@@ -249,7 +266,7 @@ class UserPreferences @Inject constructor(
                 Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
                 Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE,
                 Keys.ACTIVATION_ID_ENC, Keys.DRIVER_ID, Keys.DRIVER_PROFILE, Keys.DRIVER_PHOTO_AT,
-                Keys.DRIVER_NAME, Keys.DOCUMENT_ID
+                Keys.DRIVER_NAME, Keys.DOCUMENT_ID, Keys.ASSET_ID_ENC
             ).forEach { prefs.remove(it) }
             prefs[Keys.IS_TRACKING] = false
         }

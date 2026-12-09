@@ -66,6 +66,17 @@ object ServerSession {
         )
     }
 
+    /**
+     * `assetID` del 201 de `/activate` (`{"assetID":1234}`): segunda clave
+     * que el servidor genera al activar. Número o texto; null si no vino.
+     */
+    fun parseAssetId(json: Json, text: String?): String? {
+        val obj = runCatching { json.parseToJsonElement(text ?: return null).jsonObject }.getOrNull()
+            ?: return null
+        return (obj.string("assetID") ?: obj.string("assetId") ?: obj.string("asset_id"))
+            ?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+    }
+
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
 }

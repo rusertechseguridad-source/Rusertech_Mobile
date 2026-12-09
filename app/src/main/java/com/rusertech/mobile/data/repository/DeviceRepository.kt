@@ -98,6 +98,7 @@ class DeviceRepository @Inject constructor(
     suspend fun activate(rawCode: String, selfieJpeg: ByteArray): ActivateResult {
         val code = rawCode.trim().lowercase()
         if (!networkUtil.isOnline()) return ActivateResult.Failed(MSG_OFFLINE)
+        var assetId: String? = null
         val status = try {
             val res = activationApi.activate(
                 ActivateRequest(
@@ -106,8 +107,10 @@ class DeviceRepository @Inject constructor(
                     selfie = java.util.Base64.getEncoder().encodeToString(selfieJpeg)
                 )
             )
-            res.body()?.close()
-            res.errorBody()?.close()
+            // 201: {"assetID": <número>}. Un cuerpo vacío o sin el campo no
+            // frena la activación.
+            if (res.isSuccessful) assetId = ServerSession.parseAssetId(json, res.body()?.use { it.string() })
+            else res.errorBody()?.close()
             res.code()
         } catch (e: IOException) {
             return ActivateResult.Failed(MSG_OFFLINE)
@@ -119,8 +122,21 @@ class DeviceRepository @Inject constructor(
             status in 200..299 -> {
                 // Si el Keystore falla acá, el próximo ACTIVAR recibe 409 y
                 // recupera el registro por esa vía.
+                // El assetID primero y aparte: si el código no se guarda, el
+                // reintento recibe 409 y ese camino no trae el assetID.
+                try {
+                    prefs.saveAssetId(assetId)
+                } catch (e: Exception) {
+                    Log.e(TAG, "No se pudo guardar el assetID: ${e.javaClass.simpleName}")
+                }
                 try {
                     prefs.saveActivationId(code)
+                    // Es una clave: solo el APK de prueba (debug) la muestra en el
+                    // log, para cotejarla con el servidor. La release nunca.
+                    if (com.rusertech.mobile.BuildConfig.DEBUG) {
+                        Log.d(TAG, "DEBUG /activate $status: fcmUser=${prefs.installationId()} assetID=$assetId")
+                    }
+                    if (assetId == null) Log.w(TAG, "/activate respondió $status sin assetID")
                 } catch (e: Exception) {
                     Log.e(TAG, "No se pudo guardar el código: ${e.javaClass.simpleName}")
                     return ActivateResult.Failed("Teléfono registrado, pero no se pudo guardar el código. Tocá ACTIVAR de nuevo.")

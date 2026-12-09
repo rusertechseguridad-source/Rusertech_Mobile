@@ -152,6 +152,13 @@ cambio está en `git log`; acá queda solo la regla vigente.
 - La 1.2.0 queda guardada en la etiqueta `v1.2.0` y su APK en
   `Rusertech_Auditoria\evidencia\`. La 1.3.0 reemplaza a la 1.2.0 en el
   teléfono (misma app, sin instalarlas juntas).
+- `assetID` (09/12/2026): el 201 de `/activate` devuelve `{"assetID": n}`,
+  una segunda clave que genera el servidor. Se guarda cifrada (Keystore).
+  **Decisión de Gustavo (acepta el ⚠️ del auditor de contrato):** el APK de
+  debug escribe en logcat el `fcmUser` y el `assetID` tras la activación,
+  para cotejarlos con el servidor; la release no (`BuildConfig.DEBUG`).
+  Condición: **ningún APK de debug sale del teléfono de pruebas**; a un
+  conductor o cliente solo va una release firmada.
 
 ### Configuración operativa remota
 

@@ -47,11 +47,15 @@ Content-Type: application/json
 
 | Respuesta | Qué hace la app |
 |---|---|
-| 201 (cuerpo `{}`, la app no lo lee) | Guarda el código (cifrado) y la selfie, y llama a `/auth` |
+| 201 con `{"assetID": 1234}` | Guarda el código (cifrado), el `assetID` y la selfie, y llama a `/auth`. Sin `assetID` sigue igual |
 | 401 | "Código inválido o vencido" |
 | 409 | Prueba `/auth` por si este mismo teléfono ya lo activó (respuesta perdida). Si no, "Este código ya se usó" |
 | 413 | "La foto es muy pesada" |
 | Otro o sin red | Mensaje y reintento a mano |
+
+Con un 409 de este mismo teléfono (la respuesta del 201 se perdió) la app no
+recibe el `assetID`. Pendiente con el servidor (P-84): que `/auth` también lo
+devuelva.
 
 Si `/activate` dio 201 pero `/auth` falla, la app queda en "Teléfono
 registrado" con un botón para reintentar `/auth`: no vuelve a gastar el código.

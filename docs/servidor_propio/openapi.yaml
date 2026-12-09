@@ -32,7 +32,7 @@ info:
 
     | Código | Significado | Qué hace la app |
     |---|---|---|
-    | 201 | Teléfono registrado (`/activate`) | Guarda el código cifrado y la selfie y pide el token |
+    | 201 | Teléfono registrado (`/activate`), con `{"assetID": 1234}` | Guarda el código cifrado, el assetID y la selfie, y pide el token |
     | 200 | Token entregado (`/auth`) | Guarda la sesión y sigue al menú |
     | 401 | Código o credencial inválidos | En `/activate`: "Código inválido o vencido". En `/auth`: no borra nada (401 ≠ 403) |
     | 403 | A pedir al servidor (P-84): código revocado por el operador | Detiene el seguimiento y vuelve a la activación. Hoy el servidor no lo manda: un código revocado daría 401 y el teléfono seguiría con el token hasta que venza |
@@ -103,7 +103,15 @@ paths:
                   selfie: /9j/4AAQSkZJRgABAQAAAQABAAD...
       responses:
         '201':
-          description: Teléfono registrado. Cuerpo vacío (`{}`); la app no lo lee.
+          description: >-
+            Teléfono registrado. Devuelve el `assetID` que el servidor le asignó al teléfono; la app
+            lo guarda. Si falta, la activación sigue igual.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivateResponse'
+              example:
+                assetID: 1234
         '401':
           description: Código de activación inválido o vencido. Sin cuerpo.
         '409':
@@ -160,6 +168,12 @@ components:
       bearerFormat: JWT
       description: Token de `POST /auth`, en `Authorization` de todos los demás pedidos.
   schemas:
+    ActivateResponse:
+      type: object
+      properties:
+        assetID:
+          type: integer
+          description: Segunda clave que el servidor genera al activar. La app la guarda cifrada (Android Keystore) junto con el activationID. Solo el APK de prueba (debug) la escribe en el log, para cotejarla con el servidor; la release nunca.
     ActivateRequest:
       type: object
       required: [activationID, fcmUser, selfie]
