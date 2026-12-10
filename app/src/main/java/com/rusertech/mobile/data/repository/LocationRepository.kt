@@ -4,11 +4,14 @@ import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.db.LocationEntity
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.HubRawPayload
+import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.domain.model.LocationPoint
 import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.util.NetworkUtil
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
@@ -52,9 +55,20 @@ class LocationRepository @Inject constructor(
      */
     suspend fun lastKnownPoint(): LocationEntity? = dao.getMostRecent()
 
-    /** Sincroniza lote de ubicaciones pendientes como HubRawPayload. */
+    /**
+     * 1.3.0, servidor propio: sube el lote pendiente a `POST /ingest`
+     * ([IngestMapper]). Sin assetID no se manda nada (queda en Room).
+     * - 200: se marcan enviados.
+     * - 400: el servidor no acepta el formato. NO se descartan (mientras se
+     *   ajusta el contrato, descartar perdería el recorrido): quedan en Room
+     *   y se reintenta en el próximo ciclo.
+     * - Otro código o sin red: quedan para el próximo ciclo.
+     * Un heartbeat va como latido (eventID 11, hora del envío); si no se
+     * conoce la antigüedad de su posición, se marca enviado sin subirlo.
+     */
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
         if (!identity.canSync) return@runCatching 0
+        if (identity.deviceActivated) return@runCatching syncToIngest()
         val pending = dao.getUnsynced(50)
         if (pending.isEmpty()) return@runCatching 0
 
@@ -102,11 +116,100 @@ class LocationRepository @Inject constructor(
 
         dao.purgeSynced(System.currentTimeMillis() - 86_400_000L)
         pending.size
-    }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
     fun getUnsyncedCount(): Flow<Int> = dao.getUnsyncedCount()
 
+    /**
+     * Un solo envío a /ingest a la vez: el lote del SyncWorker y el envío
+     * inmediato no suben el mismo punto dos veces.
+     */
+    private val ingestMutex = Mutex()
+
+    private suspend fun syncToIngest(): Int = ingestMutex.withLock {
+        val asset = prefs.assetId() ?: return@withLock 0
+        // Antes del envío: con un 400 fijo el ciclo termina en error y la
+        // purga no correría nunca.
+        dao.purgeSynced(System.currentTimeMillis() - 86_400_000L)
+        var sent = 0
+        // Rechazados con 400 en este ciclo: se saltean para que no frenen al
+        // resto de la cola; quedan en Room y se reintentan en el próximo.
+        val rejectedIds = mutableListOf<Long>()
+        while (true) {
+            val pending = if (rejectedIds.isEmpty()) dao.getUnsynced(50) else dao.getUnsyncedExcept(rejectedIds, 50)
+            if (pending.isEmpty()) break
+            val (sendable, skip) = pending.partition { it.fixTimeMs() != null }
+            if (skip.isNotEmpty()) dao.markSynced(skip.map { it.id })
+            if (sendable.isEmpty()) continue
+            val response = api.ingestPoints(sendable.map { it.toIngest(asset) })
+            if (response.isSuccessful) {
+                response.body()
+                dao.markSynced(sendable.map { it.id })
+                sent += sendable.size
+                if (pending.size < 50) break
+                continue
+            }
+            val code = response.code()
+            response.errorBody()?.close()
+            if (code != 400) throw IllegalStateException("Ingesta falló con HTTP $code")
+            // 400: un punto inválido no tiene que trabar al resto del lote.
+            // Se mandan de a uno; los rechazados se saltean en este ciclo.
+            var rejected = 0
+            for (point in sendable) {
+                val r = api.ingestPoints(listOf(point.toIngest(asset)))
+                r.errorBody()?.close()
+                when {
+                    r.isSuccessful -> { dao.markSynced(listOf(point.id)); sent++ }
+                    r.code() == 400 -> { rejected++; rejectedIds += point.id }
+                    else -> throw IllegalStateException("Ingesta falló con HTTP ${r.code()}")
+                }
+            }
+            android.util.Log.e("LocationRepository", "/ingest rechazó con 400 $rejected de ${sendable.size} puntos: quedan en Room")
+            // Todos rechazados: el problema es del formato, no de un punto.
+            // Se corta el ciclo para no mandar toda la cola de a uno.
+            if (rejected == sendable.size) {
+                throw IllegalStateException("Ingesta: lote entero rechazado con HTTP 400")
+            }
+        }
+        if (rejectedIds.isNotEmpty()) {
+            throw IllegalStateException("Ingesta: ${rejectedIds.size} puntos rechazados con HTTP 400")
+        }
+        sent
+    }
+
+    private fun LocationEntity.toIngest(asset: String) = if (isHeartbeat) IngestMapper.heartbeat(
+        asset = asset,
+        sentAtMs = timestamp,
+        latitude = latitude,
+        longitude = longitude,
+        batteryPct = battery
+    ) else IngestMapper.position(
+        asset = asset,
+        fixTimeMs = fixTimeMs() ?: timestamp,
+        latitude = latitude,
+        longitude = longitude,
+        speedMs = speed,
+        headingDeg = heading,
+        batteryPct = battery
+    )
+
     private suspend fun tryImmediateSend(identity: UserIdentity, entity: LocationEntity) {
+        if (identity.deviceActivated) {
+            // Si el lote está subiendo, este punto sale en ese ciclo o en el
+            // siguiente: nunca dos envíos a la vez.
+            if (!ingestMutex.tryLock()) return
+            try {
+                val asset = prefs.assetId() ?: return
+                if (entity.fixTimeMs() == null) return
+                val resp = api.ingestPoints(listOf(entity.toIngest(asset)))
+                resp.errorBody()?.close()
+                if (resp.isSuccessful) dao.markSynced(listOf(entity.id))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) { /* WorkManager reintentará */ }
+            finally { ingestMutex.unlock() }
+            return
+        }
         try {
             val driverState = prefs.driverStateSnapshot()
             val resp = api.ingest(identity.apiKeyHeader, entity.toHubPayload(identity, driverState))

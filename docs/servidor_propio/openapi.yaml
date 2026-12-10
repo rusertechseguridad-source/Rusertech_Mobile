@@ -51,8 +51,6 @@ info:
     | Canjear el código por viaje o seguimiento libre | `POST /code` | `POST /api/v1/mobile/trip-authorizations` |
     | Autorización vigente | `GET /code/active` | `GET /api/v1/mobile/trip-authorizations/active` |
     | Cerrar el viaje o seguimiento | `POST /code/{id}/close` | `POST /api/v1/mobile/trip-authorizations/{authorizationID}/close` |
-    | Un punto GPS o un evento (incluido el SOS) | `POST /point` | `POST /api/v1/telemetry/ingest` |
-    | Lote de la cola offline | `POST /points` | `POST /api/v1/telemetry/ingest/batch` |
     | Crear un viaje | `POST /trip` | `POST /api/v1/trips` |
     | Viaje en curso de una patente | `GET /trip/active?plate=` | `GET /api/v1/trips/active` |
     | Finalizar un viaje | `POST /trip/{id}/end` | `POST /api/v1/trips/{tripId}/complete` |
@@ -77,6 +75,8 @@ servers:
 tags:
   - name: Registro del teléfono
     description: Activación de una sola vez y token de sesión.
+  - name: Ingesta
+    description: Posiciones GPS y eventos del teléfono.
 paths:
   /activate:
     post:
@@ -164,6 +164,103 @@ paths:
             Sin cuerpo. La app borra el activationID, el assetID y la sesión, detiene el seguimiento y
             vuelve a la pantalla de activación. Conserva el fcmUser y la cola de puntos. Con un viaje en
             curso o un SOS reciente sin enviar, lo posterga hasta que el viaje termine.
+  /ingest:
+    post:
+      tags: [Ingesta]
+      operationId: ingest
+      summary: Subir posiciones y eventos
+      description: |
+        Swagger del servidor publicado el 10/12/2026 (`https://gps.rusertech.com:20779/docs/`).
+        Lista de registros, mínimo 1, con el token de `/auth`. Método de la app:
+        `TrackingApi.ingestPoints`, armado en `IngestMapper` (`data/remote/api/IngestPoint.kt`).
+
+        La app manda lotes de hasta 50 posiciones guardadas en Room, en orden de hora, más un envío
+        inmediato de cada posición nueva si hay señal. Solo con el teléfono activado y el `assetID`
+        guardado; si no, las posiciones esperan en Room.
+
+        - `datetime`: hora del fix GPS en UTC, sin milisegundos.
+        - `eventID`: entero (como en el Swagger del servidor), con la tabla que propuso Rusertech el
+          10/12/2026:
+
+          | eventID | Qué es |
+          |---|---|
+          | 0 | Posición GPS nueva |
+          | 1 | Pedido de ayuda (SOS) |
+          | 2 | Solicitud de contacto con el operador |
+          | 3 | Checkpoint |
+          | 4 | Incidente |
+          | 5 | Parada no declarada |
+          | 6 | Parada autorizada |
+          | 7 | Parada sanitaria |
+          | 8 | Destino intermedio |
+          | 9 | Reanudación del viaje |
+          | 10 | Batería baja |
+          | 11 | Latido: sigo activo sin GPS nuevo (última posición conocida, hora del envío) |
+
+          Reservados para custodia: 12 coacción, 13 sin respuesta, 14 check-in, 15 silencio. Un
+          número asignado no cambia de significado.
+        - Eventos: la posición donde ocurrieron, sin `speed` ni `course`, con la batería al enviar.
+          Las notas y el detalle del evento (categoría del incidente, lugar de la parada) todavía
+          no tienen campo (P-84).
+        - `lat`/`lon`: redondeados a 5 decimales (~1 m).
+        - `speed`: km/h, entero. `course`: grados, entero de 0 a 359; 0 también cuando el GPS no da
+          rumbo (el teléfono quieto, por ejemplo).
+        - `bat`: **a confirmar (P-84).** El modelo que pasó Matías dice "0 a -100, en negativo" y
+          su Swagger dice 0 a 100 (%). La app manda el negativo; se cambia en una constante
+          (`IngestMapper.BATTERY_NEGATIVE`). No se manda si no se conoce.
+        - Campos opcionales sin valor: no se mandan (no van como `null`).
+
+        Respuestas: 200 = posiciones guardadas (se marcan enviadas). 400 = formato rechazado: la app
+        **no las descarta** (mientras el contrato se ajusta, descartarlas perdería el recorrido) y
+        reintenta en el próximo ciclo. 401 = token vencido o inválido: la app pide uno nuevo.
+        Cualquier otro código o sin red: reintenta. Verificado el 10/12/2026 desde la PC: sin token
+        y con una lista vacía responde 400 (valida el cuerpo antes que el token).
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/IngestPoint'
+            examples:
+              posiciones:
+                summary: Dos posiciones (datos de ejemplo)
+                value:
+                  - asset: '38'
+                    datetime: '2026-12-09T23:48:55Z'
+                    eventID: 0
+                    lat: -37.47555
+                    lon: -69.35324
+                    speed: 0
+                    course: 123
+                    bat: -65
+                  - asset: '38'
+                    datetime: '2026-12-09T23:58:55Z'
+                    eventID: 1
+                    lat: -37.41555
+                    lon: -69.25324
+                    bat: -32
+      responses:
+        '200':
+          description: Posiciones recibidas.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: integer
+                    description: Cantidad de registros recibidos.
+              example:
+                received: 2
+        '400':
+          description: Cuerpo inválido. La app conserva las posiciones y reintenta.
+        '401':
+          description: Token inválido o vencido. La app pide uno nuevo con `/auth`.
 components:
   securitySchemes:
     bearer:
@@ -205,6 +302,45 @@ components:
           type: string
           contentEncoding: base64
           description: base64 de `<fcmUser>:<activationID>`.
+    IngestPoint:
+      type: object
+      required: [asset, datetime, eventID, lat, lon]
+      properties:
+        asset:
+          type: string
+          description: El `assetID` que devolvió `/activate`, como texto.
+        datetime:
+          type: string
+          format: date-time
+          description: Hora del fix GPS, UTC, ISO 8601 sin milisegundos (`2026-12-09T23:48:55Z`).
+        eventID:
+          type: integer
+          minimum: 0
+          description: Tipo de registro (tabla en la descripción de `/ingest`). 0 = posición.
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+          description: Latitud, 5 decimales.
+        lon:
+          type: number
+          minimum: -180
+          maximum: 180
+          description: Longitud, 5 decimales.
+        speed:
+          type: integer
+          minimum: 0
+          description: Velocidad en km/h. No va en los eventos.
+        course:
+          type: integer
+          minimum: 0
+          maximum: 359
+          description: Rumbo en grados (0 si el GPS no lo da). No va en los eventos.
+        bat:
+          type: integer
+          minimum: -100
+          maximum: 0
+          description: Batería en %, en negativo según el modelo de Matías (a confirmar, P-84). No se manda si no se conoce.
     AuthResponse:
       type: object
       description: |

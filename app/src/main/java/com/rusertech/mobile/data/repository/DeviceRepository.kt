@@ -65,6 +65,8 @@ class DeviceRepository @Inject constructor(
         const val MSG_RATE = "Demasiados intentos, esperá unos minutos"
         const val MSG_ACTIVATE_FAILED = "No se pudo activar. Intentá de nuevo en un momento."
         const val AUTH_REUSE_MS = 60_000L
+        /** Autorización local del modo de prueba (solo APK debug). */
+        const val LOCAL_TEST_AUTH_PREFIX = "local-test-"
         /** Un SOS sin enviar de los últimos 30 min posterga el borrado del registro. */
         const val BUSY_SOS_WINDOW_MS = 30 * 60_000L
     }
@@ -347,6 +349,23 @@ class DeviceRepository @Inject constructor(
                 res.code() == 404 -> {
                     if (HttpContract.isContract404(404, res.errorBody()?.string())) {
                         RedeemResult.Failed("Código inválido o vencido")
+                    } else if (com.rusertech.mobile.BuildConfig.DEBUG) {
+                        // Solo APK de prueba: el servidor todavía no tiene el
+                        // canje de códigos. Arranca un seguimiento libre local
+                        // para probar la ingesta. La release nunca entra acá.
+                        Log.w(TAG, "DEBUG: servidor sin canje de códigos, seguimiento libre de prueba")
+                        prefs.setAuthorization(
+                            LocalAuthorization(
+                                id = LOCAL_TEST_AUTH_PREFIX + java.util.UUID.randomUUID(),
+                                plate = "",
+                                operationType = "free",
+                                profile = prefs.driverProfile.first(),
+                                tripId = null
+                            )
+                        )
+                        prefs.clearActiveTrip()
+                        prefs.setDriverState(null)
+                        RedeemResult.Started(needsTripCreation = false)
                     } else {
                         // Ruta inexistente: el servidor todavía no tiene el método.
                         RedeemResult.Failed("El servidor todavía no habilita los viajes. Avisá al operador.")
@@ -427,6 +446,11 @@ class DeviceRepository @Inject constructor(
     /** true si no queda cierre pendiente. Lo llaman SyncWorker, Splash y el canje. */
     suspend fun retryPendingAuthClose(): Boolean {
         val (id, closedAt) = prefs.pendingAuthCloseSnapshot() ?: return true
+        // Autorización de prueba local (APK debug): no existe en el servidor.
+        if (id.startsWith(LOCAL_TEST_AUTH_PREFIX)) {
+            prefs.setPendingAuthClose(null)
+            return true
+        }
         return try {
             val res = tripAuthApi.close(id, CloseAuthorizationRequest(Instant.ofEpochMilli(closedAt).toString()))
             val errText = res.errorBody()?.string()

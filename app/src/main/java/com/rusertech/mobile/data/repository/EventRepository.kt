@@ -6,6 +6,7 @@ import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.HubRawPayload
+import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.data.remote.sync.SyncScheduler
 import com.rusertech.mobile.domain.model.EventType
@@ -238,6 +239,7 @@ class EventRepository @Inject constructor(
 
     private suspend fun syncBatch(identity: UserIdentity): Int {
         if (!identity.canSync) return 0
+        if (identity.deviceActivated) return syncBatchToIngest()
         val pending = dao.getUnsynced(30)
         if (pending.isEmpty()) return 0
 
@@ -306,7 +308,8 @@ class EventRepository @Inject constructor(
      * true si el evento quedó enviado. Toma el mismo candado que la
      * sincronización, para que el trabajo único agendado antes de este envío
      * no suba el mismo evento otra vez, pero nunca lo espera:
-     * - un SOS sale igual sin candado (el servidor descarta un duplicado);
+     * - un SOS sale igual sin candado: un duplicado es preferible a demorarlo
+     *   (la API anterior lo descartaba; el servidor propio, a confirmar en P-84);
      * - cualquier otro evento, con el candado ocupado, queda para el trabajo
      *   único ya agendado. Así el servicio no se frena detrás de un envío
      *   lento con mala señal.
@@ -322,7 +325,87 @@ class EventRepository @Inject constructor(
         return if (entity.type == EventType.SOS.code) sendOne(identity, entity) else false
     }
 
-    private suspend fun sendOne(identity: UserIdentity, entity: EventEntity): Boolean =
+    /**
+     * 1.3.0, servidor propio: los eventos van a `POST /ingest` con su
+     * `eventID` ([IngestMapper.EVENT_IDS]). Los que todavía no tienen número
+     * quedan en Room sin enviarse. Sin assetID no se manda nada.
+     * 401/403 como en la API anterior; 400 no descarta: se prueba de a uno
+     * para que un evento inválido no frene a un SOS del mismo lote, y los
+     * rechazados quedan para el próximo ciclo.
+     */
+    private suspend fun syncBatchToIngest(): Int {
+        val asset = prefs.assetId() ?: return 0
+        dao.purgeSynced(System.currentTimeMillis() - 7 * 86_400_000L)
+        val batch = dao.getUnsynced(30).filter { IngestMapper.eventId(it.type) != null }
+        if (batch.isEmpty()) return 0
+        val bat = BatteryUtil.getLevel(context).takeIf { it >= 0 }
+        val response = api.ingestPoints(batch.map { it.toIngest(asset, bat) })
+        if (response.isSuccessful) {
+            noteDeliverySuccess(batch)
+            dao.markSynced(batch.map { it.id })
+            return batch.size
+        }
+        val code = response.code()
+        response.errorBody()?.close()
+        when (code) {
+            403 -> { prefs.setEventSyncAuthFailed(true); throw AccessRevokedException() }
+            401 -> { prefs.setEventSyncAuthFailed(true); throw IllegalStateException("Sync de eventos falló con HTTP 401") }
+            400 -> {
+                var sent = 0
+                for (event in batch) {
+                    val r = api.ingestPoints(listOf(event.toIngest(asset, bat)))
+                    r.errorBody()?.close()
+                    if (r.isSuccessful) {
+                        noteDeliverySuccess(listOf(event))
+                        dao.markSynced(listOf(event.id))
+                        sent++
+                    } else if (r.code() != 400) {
+                        throw IllegalStateException("Sync de eventos falló con HTTP ${r.code()}")
+                    }
+                }
+                android.util.Log.e("EventRepository", "/ingest rechazó con 400 ${batch.size - sent} de ${batch.size} eventos: quedan en Room")
+                throw IllegalStateException("Sync de eventos: ${batch.size - sent} rechazados con HTTP 400")
+            }
+            else -> throw IllegalStateException("Sync de eventos falló con HTTP $code")
+        }
+    }
+
+    private fun EventEntity.toIngest(asset: String, bat: Int?) = IngestMapper.event(
+        asset = asset,
+        eventId = IngestMapper.eventId(type) ?: IngestMapper.EVENT_POSITION,
+        timeMs = timestamp,
+        latitude = latitude,
+        longitude = longitude,
+        batteryPct = bat
+    )
+
+    private suspend fun sendOne(identity: UserIdentity, entity: EventEntity): Boolean {
+        if (identity.deviceActivated) return sendOneToIngest(entity)
+        return sendOneLegacy(identity, entity)
+    }
+
+    private suspend fun sendOneToIngest(entity: EventEntity): Boolean =
+        try {
+            val asset = prefs.assetId()
+            if (asset == null || IngestMapper.eventId(entity.type) == null) {
+                false
+            } else {
+                val bat = BatteryUtil.getLevel(context).takeIf { it >= 0 }
+                val resp = api.ingestPoints(listOf(entity.toIngest(asset, bat)))
+                resp.errorBody()?.close()
+                if (resp.isSuccessful) {
+                    noteDeliverySuccess(listOf(entity))
+                    dao.markSynced(listOf(entity.id))
+                }
+                resp.isSuccessful
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false // lo reintenta la sincronización
+        }
+
+    private suspend fun sendOneLegacy(identity: UserIdentity, entity: EventEntity): Boolean =
         try {
             val driverState = prefs.driverStateSnapshot()
             val resp = api.ingest(identity.apiKeyHeader, entity.toHubPayload(identity, driverState))

@@ -14,6 +14,10 @@ interface LocationDao {
     @Query("SELECT * FROM pending_locations WHERE isSynced = 0 ORDER BY timestamp ASC LIMIT :limit")
     suspend fun getUnsynced(limit: Int = 50): List<LocationEntity>
 
+    /** Como [getUnsynced], salteando los que el servidor rechazó en este ciclo. */
+    @Query("SELECT * FROM pending_locations WHERE isSynced = 0 AND id NOT IN (:skip) ORDER BY timestamp ASC LIMIT :limit")
+    suspend fun getUnsyncedExcept(skip: List<Long>, limit: Int = 50): List<LocationEntity>
+
     @Query("UPDATE pending_locations SET isSynced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
 

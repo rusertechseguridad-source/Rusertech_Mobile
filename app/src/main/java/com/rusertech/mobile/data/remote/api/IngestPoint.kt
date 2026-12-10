@@ -1,0 +1,151 @@
+package com.rusertech.mobile.data.remote.api
+
+import com.rusertech.mobile.domain.model.EventType
+import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlin.math.roundToInt
+
+/**
+ * Un registro de `POST /ingest` del servidor propio (Swagger de Matías,
+ * 10/12/2026). Se manda siempre en una lista (mínimo 1). Los campos null no
+ * se envían.
+ */
+@Serializable
+data class IngestPoint(
+    /** assetID que devolvió `/activate`. */
+    val asset: String,
+    /** UTC, ISO 8601, sin milisegundos: `2026-12-09T23:48:55Z`. */
+    val datetime: String,
+    /** Tipo de registro (entero): [IngestMapper.EVENT_POSITION] para una posición. */
+    val eventID: Int,
+    /** Grados, 5 decimales. */
+    val lat: Double,
+    val lon: Double,
+    /** km/h, entero. */
+    val speed: Int? = null,
+    /** Rumbo en grados, 0 a 360. */
+    val course: Int? = null,
+    /** Batería; signo según [IngestMapper.BATTERY_NEGATIVE]. */
+    val bat: Int? = null
+)
+
+/** Respuesta 200 de `/ingest`. */
+@Serializable
+data class IngestResponse(val received: Int? = null)
+
+/**
+ * Traduce lo que registra la app al formato de `/ingest`. Todo lo propio de
+ * ese servidor vive acá: cambiar de servidor es cambiar este archivo.
+ */
+object IngestMapper {
+    /** Posición GPS nueva. */
+    const val EVENT_POSITION = 0
+
+    /**
+     * Latido: el teléfono sigue activo pero no tiene un fix nuevo. Lleva la
+     * última posición conocida y la hora del envío (no la del fix), para que
+     * el servidor no la tome como una posición nueva.
+     */
+    const val EVENT_HEARTBEAT = 11
+
+    /**
+     * Tabla de eventID (entero, como lo define el servidor) que propuso
+     * Rusertech el 10/12/2026; está en `docs/CONTRATO_SERVIDOR.md`. Un número
+     * asignado no cambia de significado nunca: un evento nuevo toma el
+     * siguiente libre. 12 a 15 quedan reservados para custodia (coacción, sin
+     * respuesta, check-in, silencio). Un evento sin número queda en Room sin
+     * enviarse.
+     */
+    val EVENT_IDS: Map<String, Int> = mapOf(
+        EventType.SOS.code to 1,
+        EventType.COMMUNICATION_REQUEST.code to 2,
+        EventType.CHECKPOINT.code to 3,
+        EventType.INCIDENT.code to 4,
+        EventType.VEHICLE_STOP.code to 5,
+        EventType.STOP_AUTHORIZED.code to 6,
+        EventType.STOP_SANITARY.code to 7,
+        EventType.WAYPOINT.code to 8,
+        EventType.RESUME.code to 9,
+        EventType.LOW_BATTERY.code to 10
+    )
+
+    fun eventId(code: String): Int? = EVENT_IDS[code]
+
+    /**
+     * Un evento: la posición donde ocurrió, sin velocidad ni rumbo (el evento
+     * no los guarda) y con la batería al momento del envío.
+     */
+    fun event(
+        asset: String,
+        eventId: Int,
+        timeMs: Long,
+        latitude: Double,
+        longitude: Double,
+        batteryPct: Int?
+    ) = IngestPoint(
+        asset = asset,
+        datetime = isoSeconds(timeMs),
+        eventID = eventId,
+        lat = round5(latitude),
+        lon = round5(longitude),
+        bat = battery(batteryPct)
+    )
+
+    /**
+     * El modelo que pasó Matías dice "0 a -100, en negativo"; su Swagger dice
+     * 0 a 100 (%). A confirmar (P-84): se cambia solo acá.
+     */
+    const val BATTERY_NEGATIVE = true
+
+    fun position(
+        asset: String,
+        fixTimeMs: Long,
+        latitude: Double,
+        longitude: Double,
+        speedMs: Float,
+        headingDeg: Float,
+        batteryPct: Int?
+    ) = IngestPoint(
+        asset = asset,
+        datetime = isoSeconds(fixTimeMs),
+        eventID = EVENT_POSITION,
+        lat = round5(latitude),
+        lon = round5(longitude),
+        speed = if (speedMs.isNaN()) null else (speedMs * 3.6f).roundToInt().coerceAtLeast(0),
+        course = course(headingDeg),
+        bat = battery(batteryPct)
+    )
+
+    /** Latido con la última posición conocida, fechado a la hora del envío. */
+    fun heartbeat(
+        asset: String,
+        sentAtMs: Long,
+        latitude: Double,
+        longitude: Double,
+        batteryPct: Int?
+    ) = IngestPoint(
+        asset = asset,
+        datetime = isoSeconds(sentAtMs),
+        eventID = EVENT_HEARTBEAT,
+        lat = round5(latitude),
+        lon = round5(longitude),
+        bat = battery(batteryPct)
+    )
+
+    fun isoSeconds(ms: Long): String = Instant.ofEpochMilli(ms).truncatedTo(ChronoUnit.SECONDS).toString()
+
+    fun round5(v: Double): Double = Math.round(v * 100_000.0) / 100_000.0
+
+    /** null si el rumbo no es válido; 360 se informa como 0. */
+    fun course(headingDeg: Float): Int? {
+        if (headingDeg.isNaN() || headingDeg < 0f) return null
+        return headingDeg.roundToInt() % 360
+    }
+
+    /** null si no se conoce (la app guarda -1 o fuera de rango). */
+    fun battery(pct: Int?): Int? {
+        if (pct == null || pct !in 0..100) return null
+        return if (BATTERY_NEGATIVE) -pct else pct
+    }
+}

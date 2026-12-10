@@ -20,7 +20,9 @@ import javax.inject.Singleton
 @Module @InstallIn(SingletonComponent::class)
 object NetworkModule {
     @Provides @Singleton
-    fun provideJson(): Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    // explicitNulls = false: un campo opcional en null no se envía (el
+    // servidor propio no acepta `"bat": null`).
+    fun provideJson(): Json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     @Provides @Singleton
     fun provideOkHttp(authInterceptor: AuthInterceptor): OkHttpClient = OkHttpClient.Builder()

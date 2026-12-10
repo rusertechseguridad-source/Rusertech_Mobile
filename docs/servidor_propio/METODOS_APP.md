@@ -11,9 +11,10 @@ Todas las llamadas mandan `X-App-Version` (versión de la app).
 |---|---|---|---|
 | 1 | `ActivationApi.activate` | POST | `/activate` |
 | 2 | `ActivationApi.auth` | POST | `/auth` |
+| 3 | `TrackingApi.ingestPoints` | POST | `/ingest` |
 
 **Métodos que faltan en este servidor.** La app ya los llama con rutas cortas propuestas al
-servidor (`code`, `code/active`, `code/{id}/close`, `point`, `points`, `trip`, `trip/active`,
+servidor (`code`, `code/active`, `code/{id}/close`, `trip`, `trip/active`,
 `trip/{id}/end`, `photo`); hoy responden 404 (`GET /code/active` verificado el 08/12/2026).
 Tabla completa en la descripción de `openapi.yaml`; pendiente en P-84 de `docs/PENDIENTES.md`.
 Todas las rutas de la app están en `data/remote/api/Routes.kt`.
@@ -166,3 +167,69 @@ curl -s -X POST https://gps.rusertech.com:20779/auth \
   -H "Content-Type: application/json" \
   -d "{\"cred\":\"$CRED\"}"
 ```
+
+## 3. Subir posiciones y eventos
+
+`POST https://gps.rusertech.com:20779/ingest` con `Authorization: Bearer <token>`.
+
+**Método Kotlin:** `TrackingApi.ingestPoints(points: List<IngestPoint>): Response<IngestResponse>`.
+El formato se arma en `IngestMapper` (`data/remote/api/IngestPoint.kt`): cambiar de servidor
+es cambiar ese archivo.
+
+### Entrada (`application/json`, lista de al menos 1)
+
+```json
+[
+  {
+    "asset": "38",
+    "datetime": "2026-12-09T23:48:55Z",
+    "eventID": 0,
+    "lat": -37.47555,
+    "lon": -69.35324,
+    "speed": 0,
+    "course": 123,
+    "bat": -65
+  }
+]
+```
+
+| Campo | Tipo | De dónde sale |
+|---|---|---|
+| `asset` | texto | `assetID` del 201 de `/activate` |
+| `datetime` | texto | Hora del fix GPS, UTC, sin milisegundos |
+| `eventID` | entero | Tabla abajo |
+| `lat`, `lon` | número | 5 decimales |
+| `speed` | entero | km/h (no va en los eventos) |
+| `course` | entero | 0 a 359, 0 si el GPS no da rumbo (no va en los eventos) |
+| `bat` | entero | % en negativo (a confirmar, P-84); no va si no se conoce |
+
+### Números de `eventID`
+
+| `eventID` | Qué es | Evento de la app |
+|---|---|---|
+| 0 | Posición GPS nueva | (punto de seguimiento) |
+| 1 | Pedido de ayuda (SOS) | `MOB_SOS` |
+| 2 | Solicitud de contacto con el operador | `MOB_COMM` |
+| 3 | Checkpoint | `MOB_CHKPT` |
+| 4 | Incidente | `MOB_INCIDENT` |
+| 5 | Parada no declarada | `MOB_STOP` |
+| 6 | Parada autorizada | `MOB_STOP_AUTH` |
+| 7 | Parada sanitaria | `MOB_STOP_SANIT` |
+| 8 | Destino intermedio | `MOB_WAYPOINT` |
+| 9 | Reanudación del viaje | `MOB_RESUME` |
+| 10 | Batería baja | `MOB_LOWBAT` |
+| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora del envío | (heartbeat) |
+
+Reservados para custodia (todavía no los manda la app): 12 coacción, 13 sin
+respuesta, 14 check-in, 15 silencio. Un número asignado no cambia nunca de
+significado; uno nuevo toma el siguiente libre.
+
+### Salida
+
+- **200** `{"received": n}`: se marcan enviadas.
+- **400**: formato rechazado. Las posiciones **se conservan** y se reintenta en el próximo ciclo.
+- **401**: la app pide un token nuevo.
+- Otro código o sin red: se reintenta.
+
+Sin `assetID` guardado (por ejemplo, teléfono activado por un 409 que no lo recibió), no se
+manda nada y las posiciones esperan en Room.

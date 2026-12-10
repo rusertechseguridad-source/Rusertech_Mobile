@@ -14,6 +14,11 @@ object Routes {
     const val ACTIVATE = "activate"
     /** Token de sesión. */
     const val AUTH = "auth"
+    /**
+     * Posiciones y eventos, con su eventID (10/12/2026). Formato en
+     * `IngestPoint.kt` (`IngestMapper`).
+     */
+    const val INGEST = "ingest"
 
     // ── Propuestas al servidor (P-84): todavía no existen ───────────────
     /** Canjear el código por viaje o seguimiento libre. */
@@ -22,9 +27,12 @@ object Routes {
     const val CODE_ACTIVE = "code/active"
     /** Cerrar la autorización (fin del viaje o del seguimiento). */
     const val CODE_CLOSE = "code/{id}/close"
-    /** Un punto GPS o un evento (incluido el SOS). */
+    /**
+     * Un punto o un evento en el formato de la API anterior. Con el teléfono
+     * activado ya no se usa (va todo por [INGEST]).
+     */
     const val POINT = "point"
-    /** Lote de la cola offline (1 a 50 puntos o eventos). */
+    /** Lote en el formato de la API anterior (1 a 50). Igual que [POINT]. */
     const val POINTS = "points"
     /** Crear un viaje. */
     const val TRIP = "trip"

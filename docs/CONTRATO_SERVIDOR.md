@@ -121,6 +121,60 @@ Respuesta 200 que la app entiende (nombres en español o en inglés; solo
 
 Los demás pedidos llevan `Authorization: Bearer <token>`.
 
+## `POST /ingest` (posiciones)
+
+Publicado por Matías el 10/12/2026 en `https://gps.rusertech.com:20779/docs/`.
+Lista de posiciones y eventos con el Bearer: `asset` (el assetID), `datetime`
+(UTC, sin milisegundos), `eventID` (entero), `lat`/`lon` (5 decimales),
+`speed` (km/h, entero), `course` (grados) y `bat`. Responde 200
+`{"received": n}`. Detalle en `servidor_propio/openapi.yaml`.
+
+### Números de `eventID` (propuestos por Rusertech el 10/12/2026)
+
+| `eventID` | Qué es | Evento de la app |
+|---|---|---|
+| 0 | Posición GPS nueva | (punto de seguimiento) |
+| 1 | Pedido de ayuda (SOS) | `MOB_SOS` |
+| 2 | Solicitud de contacto con el operador | `MOB_COMM` |
+| 3 | Checkpoint | `MOB_CHKPT` |
+| 4 | Incidente | `MOB_INCIDENT` |
+| 5 | Parada no declarada | `MOB_STOP` |
+| 6 | Parada autorizada | `MOB_STOP_AUTH` |
+| 7 | Parada sanitaria | `MOB_STOP_SANIT` |
+| 8 | Destino intermedio | `MOB_WAYPOINT` |
+| 9 | Reanudación del viaje | `MOB_RESUME` |
+| 10 | Batería baja | `MOB_LOWBAT` |
+| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora del envío | (heartbeat) |
+
+Reservados para custodia (todavía no los manda la app): 12 coacción, 13 sin
+respuesta, 14 check-in, 15 silencio. Un número asignado no cambia nunca de
+significado; uno nuevo toma el siguiente libre.
+
+Entero, como lo define el Swagger del servidor. Matías tiene que darle a cada
+número el mismo significado en el servidor.
+
+Diferencias entre el Swagger del servidor y lo que responde (10/12/2026):
+
+- `/auth`: el Swagger dice `{"credentials": "user:pass"}`, pero el servidor
+  solo acepta `{"cred": base64("fcmUser:activationID")}`; con `credentials`
+  responde 401. La app sigue con `cred`.
+- `/activate`: el Swagger dice que `assetID` es texto; el servidor manda un
+  número. La app acepta los dos.
+- `bat`: el modelo que pasó Matías dice "0 a -100, en negativo"; su Swagger
+  dice 0 a 100 (%). La app manda el negativo (se cambia en
+  `IngestMapper.BATTERY_NEGATIVE`).
+- `fcmUser`: el ejemplo del Swagger es un token de Firebase Cloud Messaging;
+  la app manda un UUID propio (ver abajo).
+
+### `fcmUser`
+
+La app manda un UUID que genera la primera vez que se abre (ID de
+instalación). **No es un token de Firebase:** para tener el token real hace
+falta agregar Firebase Cloud Messaging a la app (dependencia nueva y el
+archivo `google-services.json` de un proyecto de Firebase de Rusertech). El
+servidor acepta el UUID. Si Matías necesita mandar notificaciones push al
+teléfono, hace falta el token real: decisión de Gustavo (P-84).
+
 ## Pendiente de confirmar con el servidor (P-84)
 
 - ~~Formato y campo de `cred`~~: resuelto el 08/12 (`cred`,

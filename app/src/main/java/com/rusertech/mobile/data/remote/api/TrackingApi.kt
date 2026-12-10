@@ -8,6 +8,13 @@ import retrofit2.http.POST
 interface TrackingApi {
 
     /**
+     * Servidor propio: `POST /ingest` con una lista de [IngestPoint] y el
+     * Bearer (lo agrega AuthInterceptor). 200 = `{"received": n}`.
+     */
+    @POST(Routes.INGEST)
+    suspend fun ingestPoints(@Body points: List<IngestPoint>): Response<IngestResponse>
+
+    /**
      * Endpoint ÚNICO de ingesta — mismo que usan los HUB GPS.
      * Autenticación: 1.2.0 con el Bearer del teléfono (lo agrega AuthInterceptor,
      * apiKey = null); 1.1.x con X-Hub-Api-Key (API Key del avl_user mobile).
