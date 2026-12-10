@@ -34,8 +34,8 @@ info:
     |---|---|---|
     | 201 | Teléfono registrado (`/activate`), con `{"assetID": 1234}` | Guarda el código cifrado, el assetID y la selfie, y pide el token |
     | 200 | Token entregado (`/auth`) | Guarda la sesión y sigue al menú |
-    | 401 | Código o credencial inválidos | En `/activate`: "Código inválido o vencido". En `/auth`: no borra nada (401 ≠ 403) |
-    | 403 | A pedir al servidor (P-84): código revocado por el operador | Detiene el seguimiento y vuelve a la activación. Hoy el servidor no lo manda: un código revocado daría 401 y el teléfono seguiría con el token hasta que venza |
+    | 401 | Código o credencial inválidos | En `/activate`: "Código inválido o vencido". En `/auth`: el operador cambió o dio de baja el código → borra el activationID, el assetID y la sesión, detiene el seguimiento y vuelve a la activación con un aviso (la cola de puntos se conserva). Con un viaje en curso o un SOS reciente sin enviar, lo posterga hasta que termine el viaje |
+    | 403 | Igual que el 401 de `/auth` | Igual que el 401 de `/auth` |
     | 409 | Código ya usado (`/activate`) | Prueba `/auth` por si fue este mismo teléfono; si no, "Este código ya se usó" |
 
     **Cuidado con "Try it out":** `/activate` gasta el código (después responde 409). Probarlo solo
@@ -159,7 +159,11 @@ paths:
                     token: eyJhbGciOi...
                     expires_in: 604800
         '401':
-          description: Credencial inválida (teléfono no activado o `cred` mal armada). Sin cuerpo. Qué responde con un código revocado está a confirmar (P-84; se pidió 403).
+          description: >-
+            Credencial inválida: el operador cambió o dio de baja el activationID (o `cred` mal armada).
+            Sin cuerpo. La app borra el activationID, el assetID y la sesión, detiene el seguimiento y
+            vuelve a la pantalla de activación. Conserva el fcmUser y la cola de puntos. Con un viaje en
+            curso o un SOS reciente sin enviar, lo posterga hasta que el viaje termine.
 components:
   securitySchemes:
     bearer:

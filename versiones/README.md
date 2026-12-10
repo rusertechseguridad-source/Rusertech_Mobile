@@ -6,7 +6,7 @@ entregar a clientes.
 
 | Versión | Carpeta | Servidor | SHA-256 |
 |---|---|---|---|
-| 1.3.0 (7), 08/12/2026 | `1.3.0/` | `https://gps.rusertech.com:20779/` | `102CCB13FBD4791CB9F028E280119F47FFF3EEBEFDA75B042F25285E09A0302C` |
+| 1.3.0 (7), 08/12/2026 | `1.3.0/` | `https://gps.rusertech.com:20779/` | `BA4CFE63A2E070152B88B812C15491E630C5FF940FE2939955569DA783279A23` |
 | 1.2.0 (6), 08/12/2026 | `1.2.0/` | `https://rusertechmobileapi.vercel.app/` | `B783FBACDFFAF8CB29545BA1C76905FA4F4614F5417168918B18FE97478033FF` (etiqueta `v1.2.0`) |
 
 La 1.3.0 reemplaza a la 1.2.0 en el mismo teléfono (mismo `applicationId`):

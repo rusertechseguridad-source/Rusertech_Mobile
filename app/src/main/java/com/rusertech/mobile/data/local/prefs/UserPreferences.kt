@@ -92,6 +92,8 @@ class UserPreferences @Inject constructor(
          * servidor genera al activar. Cifrado con Keystore, como el código.
          */
         val ASSET_ID_ENC = stringPreferencesKey("asset_id_enc")
+        /** El servidor rechazó el código (401 de /auth): aviso en la activación. */
+        val ACTIVATION_REVOKED = androidx.datastore.preferences.core.booleanPreferencesKey("activation_revoked")
         /** "truck" o "custody", según lo cargado en la base para el conductor. */
         val DRIVER_PROFILE = stringPreferencesKey("driver_profile")
         /** Momento en que se guardó la foto del conductor (refresca la pantalla). */
@@ -170,7 +172,18 @@ class UserPreferences @Inject constructor(
     /** Código guardado tras el 201 de /activate (o un 409 propio). */
     suspend fun saveActivationId(activationId: String) {
         val enc = withContext(Dispatchers.IO) { SecureStore.encrypt(activationId) }
-        context.dataStore.edit { it[Keys.ACTIVATION_ID_ENC] = enc }
+        context.dataStore.edit { it[Keys.ACTIVATION_ID_ENC] = enc; it.remove(Keys.ACTIVATION_REVOKED) }
+    }
+
+    /** true mientras haya un código de activación guardado. */
+    val hasActivation: Flow<Boolean> = context.dataStore.data.map { it[Keys.ACTIVATION_ID_ENC] != null }
+        .distinctUntilChanged()
+
+    /** Aviso "el operador dio de baja esta activación" pendiente de mostrar. */
+    suspend fun activationRevokedNotice(): Boolean = context.dataStore.data.first()[Keys.ACTIVATION_REVOKED] == true
+
+    suspend fun setActivationRevokedNotice(on: Boolean) {
+        context.dataStore.edit { if (on) it[Keys.ACTIVATION_REVOKED] = true else it.remove(Keys.ACTIVATION_REVOKED) }
     }
 
     /**

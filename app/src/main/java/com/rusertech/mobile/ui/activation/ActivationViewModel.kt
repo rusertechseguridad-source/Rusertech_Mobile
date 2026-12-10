@@ -57,7 +57,12 @@ class ActivationViewModel @Inject constructor(
     var registered by mutableStateOf<Boolean?>(null); private set
 
     init {
-        viewModelScope.launch { registered = deviceRepository.needsAuthRetry() }
+        viewModelScope.launch {
+            registered = deviceRepository.needsAuthRetry()
+            if (deviceRepository.consumeRevokedNotice()) {
+                message = "Tu operador desactivó este teléfono o le cambió el código. Pedile un código nuevo para seguir."
+            }
+        }
     }
 
     val canActivate: Boolean
@@ -168,8 +173,11 @@ class ActivationViewModel @Inject constructor(
             when (deviceRepository.authenticate()) {
                 AuthOutcome.OK -> onDone()
                 AuthOutcome.OFFLINE -> message = "Sin conexión, probá de nuevo"
-                AuthOutcome.UNAUTHORIZED -> message =
-                    "El servidor todavía no habilitó el ingreso. Avisá al operador y reintentá."
+                // El 401 ya borró el código: hay que cargar uno nuevo.
+                AuthOutcome.UNAUTHORIZED -> {
+                    registered = false
+                    message = "El servidor no aceptó el código. Pedile uno nuevo al operador."
+                }
                 AuthOutcome.NO_CODE -> { registered = false; message = "Volvé a cargar el código de activación." }
             }
             isLoading = false

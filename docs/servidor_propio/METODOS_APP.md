@@ -106,8 +106,8 @@ separador, en otro orden o con el campo `credential`, el servidor responde 401 (
 | Código | Mensaje al conductor | Efecto |
 |---|---|---|
 | 200 | — | Guarda el token cifrado, el nombre y el perfil; muestra foto y nombre arriba del menú |
-| 401 | Al activar: "Teléfono registrado, pero el servidor todavía no habilitó el ingreso" | No borra nada (401 ≠ 403). Con una sesión anterior, sigue con el token guardado |
-| 200 sin `token` | Igual que 401 | Ídem |
+| 401 o 403 | Al activar: "El servidor no aceptó el ingreso con este código". Con sesión: "Tu operador cambió o dio de baja la activación de este teléfono" | Borra el `activationID`, el `assetID` y la sesión (token, nombre, foto, perfil), detiene el seguimiento y vuelve a la activación. Conserva el `fcmUser` y la cola de Room. Con un viaje en curso o un SOS reciente sin enviar, lo posterga hasta que termine el viaje (sigue con aviso ámbar) |
+| 200 sin `token` | — | No borra nada; sigue con lo guardado |
 | 5xx o sin red | — | Sigue con lo guardado (se trata como falta de señal) |
 
 ### Entrada (`application/json`)
@@ -129,7 +129,7 @@ separador, en otro orden o con el campo `credential`, el servidor responde 401 (
 | Código | Significado |
 |---|---|
 | 200 | Token entregado (ver abajo). |
-| 401 | Credencial inválida: teléfono no activado o `cred` mal armada. Sin cuerpo. Con un código revocado, a confirmar (P-84: se pidió 403). |
+| 401 | Credencial inválida: el operador cambió o dio de baja el `activationID`, o `cred` mal armada. Sin cuerpo. |
 
 **Ejemplo — Respuesta real (08/12/2026), con datos de ejemplo:**
 

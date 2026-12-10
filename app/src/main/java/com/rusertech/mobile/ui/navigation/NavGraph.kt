@@ -1,9 +1,17 @@
 package com.rusertech.mobile.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.rusertech.mobile.ui.activation.ActivationScreen
 import com.rusertech.mobile.ui.attachments.AttachmentsScreen
@@ -22,6 +30,26 @@ import com.rusertech.mobile.ui.tripcode.TripCodeViewModel
 fun RusertechNavHost(navController: NavHostController = rememberNavController()) {
     // Reemplaza todo el back stack: no se vuelve a una etapa anterior.
     fun go(route: String) = navController.navigate(route) { popUpTo(0) { inclusive = true } }
+
+    // Código rechazado por el servidor (401 de /auth): desde cualquier pantalla
+    // se vuelve a la activación. Solo al pasar de "con código" a "sin código":
+    // un seguimiento de la 1.1.x (sin código) no se interrumpe.
+    val session: SessionViewModel = hiltViewModel()
+    val hasActivation by session.hasActivation.collectAsStateWithLifecycle(initialValue = null)
+    // Sobrevive a que Android recree la pantalla.
+    var hadActivation by rememberSaveable { mutableStateOf(false) }
+    // También se reevalúa al cambiar de pantalla: si el rechazo llegó con el
+    // splash en pantalla, se resuelve apenas el splash elige destino.
+    val route = navController.currentBackStackEntryAsState().value?.destination?.route
+    LaunchedEffect(hasActivation, route) {
+        if (hasActivation == true) hadActivation = true
+        if (hasActivation == false && route != null && route != "splash") {
+            // Código y viaje no existen sin activación: ahí se vuelve siempre.
+            val needsCode = route == "trip_code" || route == "create_trip"
+            if ((hadActivation || needsCode) && route != "activation") go("activation")
+            hadActivation = false
+        }
+    }
 
     NavHost(navController, startDestination = "splash") {
         composable("splash") {

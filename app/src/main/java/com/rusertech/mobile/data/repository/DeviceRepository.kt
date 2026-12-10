@@ -54,6 +54,7 @@ class DeviceRepository @Inject constructor(
     private val attachmentDao: AttachmentDao,
     private val networkUtil: NetworkUtil,
     private val json: Json,
+    private val authEventBus: com.rusertech.mobile.data.remote.api.AuthEventBus,
     private val locationRepository: LocationRepository,
     private val eventRepository: EventRepository,
     private val attachmentRepository: AttachmentRepository
@@ -64,6 +65,8 @@ class DeviceRepository @Inject constructor(
         const val MSG_RATE = "Demasiados intentos, esperá unos minutos"
         const val MSG_ACTIVATE_FAILED = "No se pudo activar. Intentá de nuevo en un momento."
         const val AUTH_REUSE_MS = 60_000L
+        /** Un SOS sin enviar de los últimos 30 min posterga el borrado del registro. */
+        const val BUSY_SOS_WINDOW_MS = 30 * 60_000L
     }
 
     // ------------------------------------------------------------------
@@ -84,6 +87,17 @@ class DeviceRepository @Inject constructor(
     }
 
     enum class AuthOutcome { OK, UNAUTHORIZED, OFFLINE, NO_CODE }
+
+    private suspend fun isBusy(): Boolean =
+        prefs.isTrackingSnapshot() || prefs.authorizationSnapshot() != null ||
+            eventDao.countUnsentSosSince(System.currentTimeMillis() - BUSY_SOS_WINDOW_MS) > 0
+
+    /** true una sola vez tras un rechazo de /auth, para avisarlo en la activación. */
+    suspend fun consumeRevokedNotice(): Boolean {
+        if (!prefs.activationRevokedNotice()) return false
+        prefs.setActivationRevokedNotice(false)
+        return true
+    }
 
     /** "Cargar otro código": olvida el registro sin token y vuelve al formulario. */
     suspend fun forgetActivation() {
@@ -148,6 +162,9 @@ class DeviceRepository @Inject constructor(
                     AuthOutcome.OFFLINE -> ActivateResult.Registered(
                         "Teléfono registrado. Falta validar el ingreso: reintentá cuando haya señal."
                     )
+                    AuthOutcome.UNAUTHORIZED -> ActivateResult.Failed(
+                        "El servidor no aceptó el ingreso con este código. Pedile uno nuevo al operador."
+                    )
                     else -> ActivateResult.Registered(
                         "Teléfono registrado, pero el servidor todavía no habilitó el ingreso. Reintentá o avisá al operador."
                     )
@@ -207,20 +224,53 @@ class DeviceRepository @Inject constructor(
                 res.isSuccessful -> {
                     val session = ServerSession.parse(json, res.body()?.use { it.string() })
                     if (session == null) {
+                        // Error del servidor, no un rechazo del código: no se
+                        // borra nada y se reintenta como si faltara señal.
                         Log.e(TAG, "/auth respondió ${res.code()} sin token")
-                        AuthOutcome.UNAUTHORIZED
+                        AuthOutcome.OFFLINE
                     } else {
                         onSession(session)
                         lastAuthOkAt = System.currentTimeMillis()
                         AuthOutcome.OK
                     }
                 }
-                res.code() == 401 || res.code() == 403 -> { res.errorBody()?.close(); AuthOutcome.UNAUTHORIZED }
+                res.code() == 401 || res.code() == 403 -> {
+                    res.errorBody()?.close()
+                    onActivationRejected()
+                    AuthOutcome.UNAUTHORIZED
+                }
                 else -> { res.errorBody()?.close(); AuthOutcome.OFFLINE }
             }
         } catch (e: Exception) {
             if (e !is IOException) Log.w(TAG, "/auth falló: ${e.javaClass.simpleName}")
             AuthOutcome.OFFLINE
+        }
+    }
+
+    /**
+     * El servidor rechazó la credencial de /auth (código cambiado o dado de
+     * baja): se borran el código y el assetID. Con una sesión abierta se borra
+     * todo el registro, se detiene el seguimiento y la app vuelve a la
+     * activación (NavGraph observa [UserPreferences.hasActivation]). La cola
+     * de Room se conserva y sube después de activar de nuevo.
+     */
+    private suspend fun onActivationRejected() = withContext(NonCancellable) {
+        // Con un viaje o seguimiento en curso, o un SOS reciente sin enviar,
+        // no se borra nada: un 401 pasajero no puede dejar al conductor sin
+        // seguimiento ni botón SOS. Sigue con el aviso ámbar y el borrado se
+        // hace en el próximo /auth sin viaje (al terminarlo o al abrir la app).
+        if (prefs.isDeviceActivated() && isBusy()) {
+            Log.w(TAG, "/auth rechazó el código con un viaje o SOS en curso: se posterga el borrado")
+            authEventBus.notifyCredentialWarning()
+            return@withContext
+        }
+        if (prefs.isDeviceActivated()) {
+            Log.w(TAG, "/auth rechazó el código: se borra el registro y se vuelve a la activación")
+            prefs.clearDevice()
+            prefs.setActivationRevokedNotice(true)
+            authEventBus.notifyAccessRevoked()
+        } else {
+            prefs.clearActivationId()
         }
     }
 
@@ -413,6 +463,9 @@ class DeviceRepository @Inject constructor(
             val res = tripAuthApi.active()
             if (!res.isSuccessful) { res.errorBody()?.close(); return }
             val text = res.body()?.use { it.string() }?.trim() ?: return
+            // Si mientras tanto /auth rechazó el código y se borró el registro,
+            // la respuesta (pedida con el token viejo) ya no se aplica.
+            if (!prefs.isDeviceActivated()) return
             val server = if (text.isEmpty() || text == "null") null
                 else json.decodeFromString(TripAuthorization.serializer(), text)
             val local = prefs.authorizationSnapshot()

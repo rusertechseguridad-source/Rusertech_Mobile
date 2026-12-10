@@ -76,7 +76,8 @@ el campo `credential`, responde 401.
 | Respuesta | Qué hace la app |
 |---|---|
 | 200 con `token` | Guarda la sesión y sigue |
-| 401 | No borra nada (401 ≠ 403). Al activar: "todavía no habilitó el ingreso"; con sesión vieja: sigue con el token guardado y aviso ámbar |
+| 401 o 403 | El operador cambió o dio de baja el código (definido por Matías el 09/12/2026): borra el `activationID`, el `assetID` y la sesión, detiene el seguimiento y vuelve a la activación con un aviso. Conserva el `fcmUser` y la cola de Room. Con un viaje en curso o un SOS reciente sin enviar, lo posterga hasta que termine el viaje (sigue con aviso ámbar) |
+| 200 sin `token` | No borra nada; sigue con lo guardado |
 | Otro o sin red | Sigue con lo guardado |
 
 Respuesta real del 08/12/2026 (el token es un JWT):

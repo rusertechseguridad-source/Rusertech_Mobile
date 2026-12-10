@@ -159,6 +159,18 @@ cambio está en `git log`; acá queda solo la regla vigente.
   para cotejarlos con el servidor; la release no (`BuildConfig.DEBUG`).
   Condición: **ningún APK de debug sale del teléfono de pruebas**; a un
   conductor o cliente solo va una release firmada.
+- **401 de `/auth` = activación dada de baja** (09/12/2026, definido por el
+  servidor): la app borra el `activationID`, el `assetID` y la sesión,
+  detiene el seguimiento y vuelve a la activación. Es una excepción a la regla
+  "401 ≠ 403" de la API anterior, y vale solo para `/auth`: un 401 de otro
+  pedido primero pide un token nuevo (como mucho una vez por minuto) y solo
+  el 401 de ese `/auth` borra. La cola de Room se conserva.
+  **Con un viaje o seguimiento en curso, o un SOS sin enviar de los últimos
+  30 min, el borrado se posterga** (❌ del auditor de UX: un 401 pasajero no
+  puede dejar al conductor sin SOS): sigue el seguimiento con el aviso ámbar
+  y se borra en el próximo `/auth` sin viaje (al terminarlo o al abrir la
+  app). Si el operador quiere cortar un viaje en curso, cierra el código del
+  viaje en el servidor.
 
 ### Configuración operativa remota
 

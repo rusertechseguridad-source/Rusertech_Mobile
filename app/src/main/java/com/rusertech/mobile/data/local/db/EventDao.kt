@@ -42,6 +42,10 @@ interface EventDao {
     @Query("SELECT * FROM tracking_events ORDER BY timestamp DESC LIMIT :limit")
     fun getRecent(limit: Int = 30): Flow<List<EventEntity>>
 
+    /** SOS sin enviar desde [sinceMillis] (pospone el borrado del registro). */
+    @Query("SELECT COUNT(*) FROM tracking_events WHERE isSynced = 0 AND type = 'MOB_SOS' AND timestamp >= :sinceMillis")
+    suspend fun countUnsentSosSince(sinceMillis: Long): Int
+
     @Query("SELECT COUNT(*) FROM tracking_events WHERE isSynced = 0")
     fun getUnsyncedCount(): Flow<Int>
 
