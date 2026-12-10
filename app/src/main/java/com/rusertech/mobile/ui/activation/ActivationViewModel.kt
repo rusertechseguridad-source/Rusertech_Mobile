@@ -159,6 +159,14 @@ class ActivationViewModel @Inject constructor(
                 ActivateResult.Done -> onDone()
                 is ActivateResult.Registered -> { registered = true; message = r.message }
                 is ActivateResult.Failed -> message = r.message
+                // Código rechazado: se vacía el campo para cargar otro; la
+                // selfie se conserva.
+                is ActivateResult.Rejected -> {
+                    code = ""
+                    savedState[KEY_CODE] = ""
+                    codeError = null
+                    message = r.message
+                }
             }
             isLoading = false
         }
@@ -176,6 +184,8 @@ class ActivationViewModel @Inject constructor(
                 // El 401 ya borró el código: hay que cargar uno nuevo.
                 AuthOutcome.UNAUTHORIZED -> {
                     registered = false
+                    code = ""
+                    savedState[KEY_CODE] = ""
                     message = "El servidor no aceptó el código. Pedile uno nuevo al operador."
                 }
                 AuthOutcome.NO_CODE -> { registered = false; message = "Volvé a cargar el código de activación." }

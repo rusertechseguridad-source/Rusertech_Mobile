@@ -82,6 +82,8 @@ class DeviceRepository @Inject constructor(
         /** Registrado y con sesión: sigue el menú. */
         data object Done : ActivateResult
         data class Failed(val message: String) : ActivateResult
+        /** El servidor rechazó el código (inválido o ya usado): hay que cargar otro. */
+        data class Rejected(val message: String) : ActivateResult
         /** El servidor registró el teléfono pero todavía no dio el token. */
         data class Registered(val message: String) : ActivateResult
     }
@@ -162,7 +164,7 @@ class DeviceRepository @Inject constructor(
                     AuthOutcome.OFFLINE -> ActivateResult.Registered(
                         "Teléfono registrado. Falta validar el ingreso: reintentá cuando haya señal."
                     )
-                    AuthOutcome.UNAUTHORIZED -> ActivateResult.Failed(
+                    AuthOutcome.UNAUTHORIZED -> ActivateResult.Rejected(
                         "El servidor no aceptó el ingreso con este código. Pedile uno nuevo al operador."
                     )
                     else -> ActivateResult.Registered(
@@ -186,11 +188,11 @@ class DeviceRepository @Inject constructor(
                     )
                     else -> {
                         prefs.clearActivationId()
-                        ActivateResult.Failed("Este código ya se usó. Pedile uno nuevo al operador.")
+                        ActivateResult.Rejected("Este código ya se usó. Pedile uno nuevo al operador.")
                     }
                 }
             }
-            status == 401 -> ActivateResult.Failed("Código inválido o vencido. Revisalo o pedile uno nuevo al operador.")
+            status == 401 -> ActivateResult.Rejected("Código inválido o vencido. Pegalo de nuevo desde el mensaje o pedile uno nuevo al operador.")
             status == 413 -> ActivateResult.Failed("La foto es muy pesada. Sacala de nuevo.")
             status == 429 -> ActivateResult.Failed(MSG_RATE)
             else -> {
