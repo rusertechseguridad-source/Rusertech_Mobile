@@ -172,6 +172,16 @@ cambio está en `git log`; acá queda solo la regla vigente.
   app). Si el operador quiere cortar un viaje en curso, cierra el código del
   viaje en el servidor.
 
+### Modo de prueba de la ingesta (1.3.0, 10/12/2026)
+
+Mientras el servidor propio no tenga el canje del código por viaje, el APK
+**debug** arranca un seguimiento libre local cuando `/code` responde 404 sin
+el cuerpo del contrato, para poder probar `/ingest`. La release no lo tiene
+(`BuildConfig.DEBUG`, R8 borra la rama). Se apaga solo cuando el servidor
+implemente `/code`. ⚠️ de seguridad aceptado (Gustavo delegó la decisión
+técnica): los APK con este modo no se guardan en `versiones/` y no salen del
+teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
+
 ### Configuración operativa remota
 
 - Llega opcional en el login (`config`, 7 campos; contrato y rangos en
