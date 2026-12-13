@@ -127,7 +127,7 @@ class LocationRepository @Inject constructor(
     private val ingestMutex = Mutex()
 
     private suspend fun syncToIngest(): Int = ingestMutex.withLock {
-        val asset = prefs.assetId() ?: return@withLock 0
+        val asset = prefs.assetId()?.toLongOrNull() ?: return@withLock 0
         // Antes del envío: con un 400 fijo el ciclo termina en error y la
         // purga no correría nunca.
         dao.purgeSynced(System.currentTimeMillis() - 86_400_000L)
@@ -177,14 +177,14 @@ class LocationRepository @Inject constructor(
         sent
     }
 
-    private fun LocationEntity.toIngest(asset: String) = if (isHeartbeat) IngestMapper.heartbeat(
-        asset = asset,
+    private fun LocationEntity.toIngest(asset: Long) = if (isHeartbeat) IngestMapper.heartbeat(
+        assetId = asset,
         sentAtMs = timestamp,
         latitude = latitude,
         longitude = longitude,
         batteryPct = battery
     ) else IngestMapper.position(
-        asset = asset,
+        assetId = asset,
         fixTimeMs = fixTimeMs() ?: timestamp,
         latitude = latitude,
         longitude = longitude,
@@ -199,7 +199,7 @@ class LocationRepository @Inject constructor(
             // siguiente: nunca dos envíos a la vez.
             if (!ingestMutex.tryLock()) return
             try {
-                val asset = prefs.assetId() ?: return
+                val asset = prefs.assetId()?.toLongOrNull() ?: return
                 if (entity.fixTimeMs() == null) return
                 val resp = api.ingestPoints(listOf(entity.toIngest(asset)))
                 resp.errorBody()?.close()

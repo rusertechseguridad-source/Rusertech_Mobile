@@ -98,7 +98,7 @@ curl -i -X POST https://gps.rusertech.com:20779/activate \
 responde 401 (como mucho una vez por minuto, y solo si el token rechazado sigue siendo el
 guardado).
 
-**Credencial:** `cred` = base64 del texto `<fcmUser>:<activationID>`, con dos puntos. Sin
+**Credencial:** `auth` = base64 del texto `<fcmUser>:<activationID>`, con dos puntos. Sin
 separador, en otro orden o con el campo `credential`, el servidor responde 401 (probado el
 08/12/2026).
 
@@ -115,13 +115,13 @@ separador, en otro orden o con el campo `credential`, el servidor responde 401 (
 
 | Campo | Tipo | Obligatorio | Descripción |
 |---|---|---|---|
-| `cred` | string (base64) | sí | base64 de `<fcmUser>:<activationID>`. |
+| `auth` | string (base64) | sí | base64 de `<fcmUser>:<activationID>`. |
 
 **Ejemplo — Credencial del ejemplo del método 1:**
 
 ```json
 {
-  "cred": "OWIyZjZhM2UtNGMxZC00ZThhLTlmN2ItMmQ1YzhlMWEwYjM3OjBlMGEwYjBjLTFkMmUtN2YzMC04YTQxLWI1MmM2M2Q3NGU4NQ=="
+  "auth": "OWIyZjZhM2UtNGMxZC00ZThhLTlmN2ItMmQ1YzhlMWEwYjM3OjBlMGEwYjBjLTFkMmUtN2YzMC04YTQxLWI1MmM2M2Q3NGU4NQ=="
 }
 ```
 
@@ -130,7 +130,7 @@ separador, en otro orden o con el campo `credential`, el servidor responde 401 (
 | Código | Significado |
 |---|---|
 | 200 | Token entregado (ver abajo). |
-| 401 | Credencial inválida: el operador cambió o dio de baja el `activationID`, o `cred` mal armada. Sin cuerpo. |
+| 401 | Credencial inválida: el operador cambió o dio de baja el `activationID`, o `auth` mal armada. Sin cuerpo. |
 
 **Ejemplo — Respuesta real (08/12/2026), con datos de ejemplo:**
 
@@ -165,7 +165,7 @@ La app también lee, si llegan, `id`, `foto` (base64), `perfil` (`camion` o `cus
 CRED=$(printf '%s:%s' "<fcmUser>" "<activationID>" | base64 -w0)
 curl -s -X POST https://gps.rusertech.com:20779/auth \
   -H "Content-Type: application/json" \
-  -d "{\"cred\":\"$CRED\"}"
+  -d "{\"auth\":\"$CRED\"}"
 ```
 
 ## 3. Subir posiciones y eventos
@@ -181,7 +181,7 @@ es cambiar ese archivo.
 ```json
 [
   {
-    "asset": "38",
+    "assetID": 38,
     "datetime": "2026-12-09T23:48:55Z",
     "eventID": 0,
     "lat": -37.47555,
@@ -195,13 +195,13 @@ es cambiar ese archivo.
 
 | Campo | Tipo | De dónde sale |
 |---|---|---|
-| `asset` | texto | `assetID` del 201 de `/activate` |
+| `assetID` | entero | `assetID` del 201 de `/activate` (no cambia nunca) |
 | `datetime` | texto | Hora del fix GPS, UTC, sin milisegundos |
 | `eventID` | entero | Tabla abajo |
 | `lat`, `lon` | número | 5 decimales |
 | `speed` | entero | km/h (no va en los eventos) |
 | `course` | entero | 0 a 359, 0 si el GPS no da rumbo (no va en los eventos) |
-| `bat` | entero | % en negativo (a confirmar, P-84); no va si no se conoce |
+| `bat` | entero | % en negativo, 0 a -100; no va si no se conoce |
 
 ### Números de `eventID`
 

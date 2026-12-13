@@ -1,6 +1,7 @@
 package com.rusertech.mobile.data.remote.api
 
 import com.rusertech.mobile.domain.model.EventType
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -13,8 +14,8 @@ import kotlin.math.roundToInt
  */
 @Serializable
 data class IngestPoint(
-    /** assetID que devolvió `/activate`. */
-    val asset: String,
+    /** assetID que devolvió `/activate` (entero; no cambia nunca). */
+    @SerialName("assetID") val assetId: Long,
     /** UTC, ISO 8601, sin milisegundos: `2026-12-09T23:48:55Z`. */
     val datetime: String,
     /** Tipo de registro (entero): [IngestMapper.EVENT_POSITION] para una posición. */
@@ -77,14 +78,14 @@ object IngestMapper {
      * no los guarda) y con la batería al momento del envío.
      */
     fun event(
-        asset: String,
+        assetId: Long,
         eventId: Int,
         timeMs: Long,
         latitude: Double,
         longitude: Double,
         batteryPct: Int?
     ) = IngestPoint(
-        asset = asset,
+        assetId = assetId,
         datetime = isoSeconds(timeMs),
         eventID = eventId,
         lat = round5(latitude),
@@ -93,13 +94,13 @@ object IngestMapper {
     )
 
     /**
-     * El modelo que pasó Matías dice "0 a -100, en negativo"; su Swagger dice
-     * 0 a 100 (%). A confirmar (P-84): se cambia solo acá.
+     * Batería en negativo, de 0 a -100 (pedido de Gustavo y Matías,
+     * 12/12/2026), aunque el Swagger del servidor diga 0 a 100.
      */
     const val BATTERY_NEGATIVE = true
 
     fun position(
-        asset: String,
+        assetId: Long,
         fixTimeMs: Long,
         latitude: Double,
         longitude: Double,
@@ -107,7 +108,7 @@ object IngestMapper {
         headingDeg: Float,
         batteryPct: Int?
     ) = IngestPoint(
-        asset = asset,
+        assetId = assetId,
         datetime = isoSeconds(fixTimeMs),
         eventID = EVENT_POSITION,
         lat = round5(latitude),
@@ -119,13 +120,13 @@ object IngestMapper {
 
     /** Latido con la última posición conocida, fechado a la hora del envío. */
     fun heartbeat(
-        asset: String,
+        assetId: Long,
         sentAtMs: Long,
         latitude: Double,
         longitude: Double,
         batteryPct: Int?
     ) = IngestPoint(
-        asset = asset,
+        assetId = assetId,
         datetime = isoSeconds(sentAtMs),
         eventID = EVENT_HEARTBEAT,
         lat = round5(latitude),

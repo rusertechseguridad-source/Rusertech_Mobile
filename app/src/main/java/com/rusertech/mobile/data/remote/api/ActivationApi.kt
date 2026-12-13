@@ -28,7 +28,10 @@ data class ActivateRequest(
 )
 
 @Serializable
-data class AuthRequest(val cred: String)
+data class AuthRequest(
+    /** base64("fcmUser:activationID"). El servidor lo llamaba `cred` hasta el 12/12/2026. */
+    val auth: String
+)
 
 /** Cuerpo de error común de la API (`error`, `reason`, `message`). */
 @Serializable

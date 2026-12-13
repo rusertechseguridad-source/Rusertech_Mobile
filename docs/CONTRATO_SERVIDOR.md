@@ -66,10 +66,10 @@ registrado" con un botón para reintentar `/auth`: no vuelve a gastar el código
 POST /auth
 Content-Type: application/json
 
-{ "cred": "<base64(fcmUser + \":\" + activationID)>" }
+{ "auth": "<base64(fcmUser + \":\" + activationID)>" }
 ```
 
-Verificado contra el servidor el 08/12/2026: el campo es `cred` y el texto
+Desde el 12/12/2026 el campo es `auth` (antes `cred`). Verificado el 08/12/2026: el texto
 es `fcmUser:activationID` con dos puntos. Sin separador, en otro orden o con
 el campo `credential`, responde 401.
 
@@ -124,7 +124,7 @@ Los demás pedidos llevan `Authorization: Bearer <token>`.
 ## `POST /ingest` (posiciones)
 
 Publicado por Matías el 10/12/2026 en `https://gps.rusertech.com:20779/docs/`.
-Lista de posiciones y eventos con el Bearer: `asset` (el assetID), `datetime`
+Lista de posiciones y eventos con el Bearer: `assetID` (entero, el de `/activate`), `datetime`
 (UTC, sin milisegundos), `eventID` (entero), `lat`/`lon` (5 decimales),
 `speed` (km/h, entero), `course` (grados) y `bat`. Responde 200
 `{"received": n}`. Detalle en `servidor_propio/openapi.yaml`.
@@ -155,14 +155,12 @@ número el mismo significado en el servidor.
 
 Diferencias entre el Swagger del servidor y lo que responde (10/12/2026):
 
-- `/auth`: el Swagger dice `{"credentials": "user:pass"}`, pero el servidor
-  solo acepta `{"cred": base64("fcmUser:activationID")}`; con `credentials`
-  responde 401. La app sigue con `cred`.
+- `/auth`: desde el 12/12 el campo es `auth` (base64), en el Swagger y en
+  el servidor (verificado: 200).
 - `/activate`: el Swagger dice que `assetID` es texto; el servidor manda un
   número. La app acepta los dos.
-- `bat`: el modelo que pasó Matías dice "0 a -100, en negativo"; su Swagger
-  dice 0 a 100 (%). La app manda el negativo (se cambia en
-  `IngestMapper.BATTERY_NEGATIVE`).
+- `bat`: su Swagger dice 0 a 100 (%); Gustavo y Matías confirmaron el
+  12/12 que va en negativo, 0 a -100. La app manda el negativo.
 - `fcmUser`: el ejemplo del Swagger es un token de Firebase Cloud Messaging;
   la app manda un UUID propio (ver abajo).
 

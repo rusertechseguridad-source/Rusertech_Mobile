@@ -334,7 +334,7 @@ class EventRepository @Inject constructor(
      * rechazados quedan para el próximo ciclo.
      */
     private suspend fun syncBatchToIngest(): Int {
-        val asset = prefs.assetId() ?: return 0
+        val asset = prefs.assetId()?.toLongOrNull() ?: return 0
         dao.purgeSynced(System.currentTimeMillis() - 7 * 86_400_000L)
         val batch = dao.getUnsynced(30).filter { IngestMapper.eventId(it.type) != null }
         if (batch.isEmpty()) return 0
@@ -370,8 +370,8 @@ class EventRepository @Inject constructor(
         }
     }
 
-    private fun EventEntity.toIngest(asset: String, bat: Int?) = IngestMapper.event(
-        asset = asset,
+    private fun EventEntity.toIngest(asset: Long, bat: Int?) = IngestMapper.event(
+        assetId = asset,
         eventId = IngestMapper.eventId(type) ?: IngestMapper.EVENT_POSITION,
         timeMs = timestamp,
         latitude = latitude,
@@ -386,7 +386,7 @@ class EventRepository @Inject constructor(
 
     private suspend fun sendOneToIngest(entity: EventEntity): Boolean =
         try {
-            val asset = prefs.assetId()
+            val asset = prefs.assetId()?.toLongOrNull()
             if (asset == null || IngestMapper.eventId(entity.type) == null) {
                 false
             } else {

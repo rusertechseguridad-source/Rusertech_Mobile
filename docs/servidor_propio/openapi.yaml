@@ -21,7 +21,7 @@ info:
 
     1. **Una sola vez por teléfono:** `POST /activate` con el código de activación (UUID) que da el
        operador, el ID de instalación (`fcmUser`) y la selfie. Sin credencial.
-    2. **Token:** `POST /auth` con `cred = base64("<fcmUser>:<activationID>")`. Sin credencial.
+    2. **Token:** `POST /auth` con `auth = base64("<fcmUser>:<activationID>")` (hasta el 12/12/2026 el campo era `cred`). Sin credencial.
        Devuelve un JWT (`token`) que vence en `expires_in` segundos (7 días).
     3. **El resto de los pedidos:** `Authorization: Bearer <token>`.
 
@@ -126,7 +126,7 @@ paths:
         Método de la app: `ActivationApi.auth`. Se llama al activar, en cada apertura de la app
         y cuando un pedido con el token responde 401.
 
-        `cred` = base64 del texto `<fcmUser>:<activationID>` (con dos puntos). Sin separador, en
+        `auth` = base64 del texto `<fcmUser>:<activationID>` (con dos puntos). Sin separador, en
         otro orden o con el campo `credential`, responde 401 (verificado el 08/12/2026).
       security: []
       requestBody:
@@ -139,7 +139,7 @@ paths:
               token:
                 summary: Credencial del ejemplo de /activate
                 value:
-                  cred: OWIyZjZhM2UtNGMxZC00ZThhLTlmN2ItMmQ1YzhlMWEwYjM3OjBlMGEwYjBjLTFkMmUtN2YzMC04YTQxLWI1MmM2M2Q3NGU4NQ==
+                  auth: OWIyZjZhM2UtNGMxZC00ZThhLTlmN2ItMmQ1YzhlMWEwYjM3OjBlMGEwYjBjLTFkMmUtN2YzMC04YTQxLWI1MmM2M2Q3NGU4NQ==
       responses:
         '200':
           description: Token entregado.
@@ -160,7 +160,7 @@ paths:
                     expires_in: 604800
         '401':
           description: >-
-            Credencial inválida: el operador cambió o dio de baja el activationID (o `cred` mal armada).
+            Credencial inválida: el operador cambió o dio de baja el activationID (o `auth` mal armada).
             Sin cuerpo. La app borra el activationID, el assetID y la sesión, detiene el seguimiento y
             vuelve a la pantalla de activación. Conserva el fcmUser y la cola de puntos. Con un viaje en
             curso o un SOS reciente sin enviar, lo posterga hasta que el viaje termine.
@@ -205,9 +205,8 @@ paths:
         - `lat`/`lon`: redondeados a 5 decimales (~1 m).
         - `speed`: km/h, entero. `course`: grados, entero de 0 a 359; 0 también cuando el GPS no da
           rumbo (el teléfono quieto, por ejemplo).
-        - `bat`: **a confirmar (P-84).** El modelo que pasó Matías dice "0 a -100, en negativo" y
-          su Swagger dice 0 a 100 (%). La app manda el negativo; se cambia en una constante
-          (`IngestMapper.BATTERY_NEGATIVE`). No se manda si no se conoce.
+        - `assetID`: entero, el del 201 de `/activate` (12/12/2026; antes era `asset` texto).
+        - `bat`: % en negativo, 0 a -100 (confirmado el 12/12/2026). No se manda si no se conoce.
         - Campos opcionales sin valor: no se mandan (no van como `null`).
 
         Respuestas: 200 = posiciones guardadas (se marcan enviadas). 400 = formato rechazado: la app
@@ -230,7 +229,7 @@ paths:
               posiciones:
                 summary: Dos posiciones (datos de ejemplo)
                 value:
-                  - asset: '38'
+                  - assetID: 38
                     datetime: '2026-12-09T23:48:55Z'
                     eventID: 0
                     lat: -37.47555
@@ -238,7 +237,7 @@ paths:
                     speed: 0
                     course: 123
                     bat: -65
-                  - asset: '38'
+                  - assetID: 38
                     datetime: '2026-12-09T23:58:55Z'
                     eventID: 1
                     lat: -37.41555
@@ -296,19 +295,19 @@ components:
             cara y pinta el resto de blanco; si no encuentra la cara, manda la foto entera.
     AuthRequest:
       type: object
-      required: [cred]
+      required: [auth]
       properties:
-        cred:
+        auth:
           type: string
           contentEncoding: base64
           description: base64 de `<fcmUser>:<activationID>`.
     IngestPoint:
       type: object
-      required: [asset, datetime, eventID, lat, lon]
+      required: [assetID, datetime, eventID, lat, lon]
       properties:
-        asset:
-          type: string
-          description: El `assetID` que devolvió `/activate`, como texto.
+        assetID:
+          type: integer
+          description: El `assetID` que devolvió `/activate`, entero. No cambia nunca para el teléfono.
         datetime:
           type: string
           format: date-time
@@ -340,7 +339,7 @@ components:
           type: integer
           minimum: -100
           maximum: 0
-          description: Batería en %, en negativo según el modelo de Matías (a confirmar, P-84). No se manda si no se conoce.
+          description: Batería en %, en negativo (0 a -100), confirmado el 12/12/2026 aunque el Swagger del servidor diga 0 a 100. No se manda si no se conoce.
     AuthResponse:
       type: object
       description: |
