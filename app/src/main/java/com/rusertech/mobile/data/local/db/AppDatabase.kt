@@ -17,9 +17,10 @@ import androidx.room.RoomDatabase
 // version = 8: `events` (cola de envío, tabla de Matías) y `config`; queueId en
 //              las tres tablas anteriores, que pasan a ser las internas (mapa,
 //              métricas e historial).
+// version = 9: `held_events`, lo que quedó sin enviar de otro cliente.
 @Database(
-    entities = [LocationEntity::class, EventEntity::class, AttachmentEntity::class, QueueEntity::class, ConfigEntity::class],
-    version = 8,
+    entities = [LocationEntity::class, EventEntity::class, AttachmentEntity::class, QueueEntity::class, ConfigEntity::class, HeldEntity::class],
+    version = 9,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,4 +29,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun attachmentDao(): AttachmentDao
     abstract fun queueDao(): QueueDao
     abstract fun configDao(): ConfigDao
+    abstract fun heldDao(): HeldDao
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.room.withTransaction
 import com.rusertech.mobile.data.local.db.AppDatabase
 import com.rusertech.mobile.data.local.db.AttachmentEntity
+import com.rusertech.mobile.data.local.db.ConfigEntity
 import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.db.LocationEntity
 import com.rusertech.mobile.data.local.db.QueueCount
@@ -130,6 +131,7 @@ class RecordStore @Inject constructor(private val db: AppDatabase) {
     suspend fun delivered(queueIds: List<Long>) = db.withTransaction {
         for (ids in queueIds.chunked(MAX_SQL_IDS)) {
             db.queueDao().delete(ids)
+            db.heldDao().deleteIds(ids)
             db.locationDao().markSynced(ids)
             db.eventDao().markSynced(ids)
             db.attachmentDao().markUploaded(ids)
@@ -166,11 +168,58 @@ class RecordStore @Inject constructor(private val db: AppDatabase) {
         db.attachmentDao().purgeUploaded(dayAgo)
     }
 
+    /** De quién es la cola comparada con el teléfono activado hoy. */
+    enum class QueueOwner { UNKNOWN, SAME, OTHER }
+
+    suspend fun queueOwner(assetId: Long): QueueOwner {
+        val saved = db.configDao().get(CONFIG_QUEUE_OWNER) ?: return QueueOwner.UNKNOWN
+        return if (isOwner(saved, assetId)) QueueOwner.SAME else QueueOwner.OTHER
+    }
+
+    /**
+     * Huella del dueño: `sal:SHA-256(sal:assetID)`. No el assetID cifrado: si
+     * el Keystore perdiera su clave, lo pendiente del mismo cliente quedaría
+     * retenido para siempre. Tampoco en claro, porque es una credencial.
+     */
+    private fun ownerMark(assetId: Long, salt: String = java.util.UUID.randomUUID().toString()): String =
+        salt + ":" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$salt:$assetId".toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private fun isOwner(mark: String, assetId: Long): Boolean = ownerMark(assetId, mark.substringBefore(':')) == mark
+
+    /**
+     * La cola pasa a ser de [assetId]. Si era de otra activación, lo que
+     * faltaba enviar se retiene en `held_events` y se borra de mapa, métricas e
+     * historial: otro cliente no lo recibe ni lo ve. Lo que [assetId] tuviera
+     * retenido de antes vuelve a la cola. Todo o nada, en una transacción.
+     */
+    suspend fun claimQueue(assetId: Long) {
+        db.withTransaction {
+            val previous = db.configDao().get(CONFIG_QUEUE_OWNER)
+            if (previous != null && !isOwner(previous, assetId)) {
+                val held = db.queueDao().count()
+                db.heldDao().copyQueue(previous)
+                db.heldDao().clearQueue()
+                db.locationDao().deleteAll()
+                db.eventDao().deleteAll()
+                db.attachmentDao().deleteAll()
+                android.util.Log.w(TAG, "Teléfono activado para otro cliente: $held registros sin enviar quedan retenidos")
+            }
+            for (owner in db.heldDao().owners().filter { isOwner(it, assetId) }) {
+                db.heldDao().copyBack(owner)
+                db.heldDao().delete(owner)
+            }
+            db.configDao().put(ConfigEntity(CONFIG_QUEUE_OWNER, ownerMark(assetId)))
+        }
+    }
+
     /** Lo que falta enviar, por clase. */
     fun observePending(): Flow<QueueCount> = db.queueDao().observeCount().distinctUntilChanged()
 
     companion object {
         private const val TAG = "RecordStore"
+        /** Fila de `config`: huella del assetID dueño de lo que hay en `events`. */
+        private const val CONFIG_QUEUE_OWNER = "queueOwner"
         /** Ventana para tomar velocidad y rumbo de un evento. */
         const val EVENT_FIX_WINDOW_MS = 60_000L
         /** Ids por consulta (SQLite admite hasta 999 parámetros). */

@@ -50,7 +50,7 @@ Flujo: la app guarda todo primero en el teléfono (Room) y después lo manda por
 | UI | androidx.navigation:navigation-compose | 2.7.7 | Navegación entre pantallas |
 | Inyección de dependencias | Hilt (com.google.dagger:hilt-android) | 2.51.1 | DI |
 | Inyección de dependencias | androidx.hilt (navigation-compose, work) | 1.2.0 | ViewModels y Workers con Hilt |
-| Persistencia | Room (runtime, ktx) | 2.6.1 | Cola offline (base `rusertech_db`, versión 8; ver `BASE_LOCAL.md`) |
+| Persistencia | Room (runtime, ktx) | 2.6.1 | Cola offline (base `rusertech_db`, versión 9; ver `BASE_LOCAL.md`) |
 | Persistencia | DataStore Preferences | 1.1.1 | Identidad, viaje activo y configuración (`rusertech_prefs`) |
 | Tareas en segundo plano | WorkManager (work-runtime-ktx) | 2.9.1 | Sincronización periódica |
 | GPS | play-services-location | 21.3.0 | FusedLocationProvider |
@@ -99,7 +99,7 @@ util/        Batería, red, compresión de imágenes, validadores, ajustes por f
 
 | Dónde | Qué guarda |
 |---|---|
-| Room `rusertech_db` (v8) | `events` (cola de envío), `config` (credenciales cifradas), y las internas `pending_locations` (puntos y heartbeats), `tracking_events` (eventos), `pending_attachments` (fotos pendientes) |
+| Room `rusertech_db` (v9) | `events` (cola de envío), `held_events` (lo sin enviar de otro cliente), `config` (credenciales cifradas), y las internas `pending_locations` (puntos y heartbeats), `tracking_events` (eventos), `pending_attachments` (fotos pendientes) |
 | DataStore `rusertech_prefs` | DNI, patente, código de activación, `avlUserCode`, `apiKey`, viaje activo, cierre de viaje pendiente, estado del conductor y la configuración operativa del login |
 
 ### Permisos

@@ -153,6 +153,8 @@ class IngestSender @Inject constructor(
     /** Un ciclo; true si todavía queda algo en la cola. */
     private suspend fun step(): Boolean {
         purgeIfDue()
+        // También sin nada pendiente: deja anotado de quién es la cola.
+        assetIfActive()
         if (queueDao.count() == 0) return false
         if (networkUtil.isOnline() && !paused()) {
             try {
@@ -220,9 +222,75 @@ class IngestSender @Inject constructor(
         }
     }
 
-    /** assetID, solo con el teléfono activado: sin sesión no sale nada. */
-    private suspend fun assetIfActive(): Long? =
-        if (prefs.isDeviceActivated()) prefs.assetId()?.toLongOrNull() else null
+    /** assetID al que pertenece la cola, y si eso ya quedó guardado. */
+    @Volatile private var claimedFor: Long? = null
+    @Volatile private var ownerSaved = false
+    private val claimMutex = Mutex()
+
+    /**
+     * assetID, solo con el teléfono activado y la cola a su nombre: sin sesión
+     * no sale nada, y lo de otro cliente tampoco.
+     */
+    private suspend fun assetIfActive(): Long? {
+        val asset = (if (prefs.isDeviceActivated()) prefs.assetId()?.toLongOrNull() else null) ?: return null
+        return try {
+            claimQueue(asset)
+            asset
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "No se pudo confirmar de quién es la cola: no se envía", e)
+            null
+        }
+    }
+
+    /**
+     * Pone la cola a nombre de [asset]; lo que otra activación dejó sin enviar
+     * queda retenido ([RecordStore.claimQueue]). Se llama al activar, antes de
+     * que se registre nada nuevo, y se controla en cada envío.
+     */
+    suspend fun claimQueue(asset: Long) {
+        if (claimedFor == asset && ownerSaved) return
+        claimMutex.withLock {
+            if (claimedFor == asset && ownerSaved) return
+            when (store.queueOwner(asset)) {
+                RecordStore.QueueOwner.SAME -> ownerSaved = true
+                // Primera vez: lo que haya es de este teléfono. Si no se puede
+                // anotar, se envía igual y se vuelve a probar.
+                RecordStore.QueueOwner.UNKNOWN -> ownerSaved = try {
+                    store.claimQueue(asset)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w(TAG, "No se pudo anotar de quién es la cola", e)
+                    false
+                }
+                RecordStore.QueueOwner.OTHER -> {
+                    // Las fotos que siguen en un archivo también son del anterior.
+                    adoptPhotos()
+                    // Corta desde ya un envío que siga en curso.
+                    claimedFor = null
+                    store.claimQueue(asset)
+                    ownerSaved = true
+                    try {
+                        prefs.clearPreviousClient()
+                    } catch (e: IOException) {
+                        android.util.Log.w(TAG, "Quedaron ajustes del cliente anterior", e)
+                    }
+                }
+            }
+            claimedFor = asset
+        }
+    }
+
+    /**
+     * Un envío que venía de la activación anterior no puede tomar registros de
+     * la nueva. IOException: se trata como una conexión cortada.
+     */
+    private fun checkStillOwner(asset: Long) {
+        if (claimedFor != asset) throw IOException("El teléfono cambió de activación")
+    }
 
     /**
      * Un SOS: sale solo, en un lote de un registro, sin esperar el candado ni
@@ -529,6 +597,7 @@ class IngestSender @Inject constructor(
 
     /** Código HTTP del lote, o [CODE_UNREADABLE] si la respuesta no se entiende. */
     private suspend fun post(asset: Long, rows: List<QueueRow>): Int = try {
+        checkStillOwner(asset)
         val response = api.ingestPoints(rows.map { IngestMapper.record(asset, it) })
         if (response.isSuccessful) {
             val received = response.body()?.received
@@ -602,6 +671,7 @@ class IngestSender @Inject constructor(
             for (id in ids) {
                 val record = buildPhoto(asset, id) ?: continue
                 val response = try {
+                    checkStillOwner(asset)
                     api.ingestPoints(listOf(record))
                 } catch (e: CancellationException) {
                     throw e

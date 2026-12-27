@@ -450,6 +450,17 @@ class UserPreferences @Inject constructor(
         tokenLoaded = true
     }
 
+    /** El teléfono pasó a otro cliente: no hereda sus ajustes ni sus métricas. */
+    suspend fun clearPreviousClient() {
+        context.dataStore.edit { prefs ->
+            listOf(
+                Keys.OP_STOP_THRESHOLD_MIN, Keys.OP_INTERVAL_MOVING_S, Keys.OP_INTERVAL_IDLE_S,
+                Keys.OP_MIN_DISPLACEMENT_M, Keys.OP_MAX_ACCURACY_M, Keys.OP_AUTO_RESUME_MIN,
+                Keys.LAST_INGEST_OK_AT, Keys.LATE_DELIVERY_AT
+            ).forEach { prefs.remove(it) }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Autorización por viaje
     // ------------------------------------------------------------------

@@ -34,8 +34,32 @@ class QueueEntity(
 )
 
 /**
+ * Tabla `held_events`: lo que quedó sin enviar cuando el teléfono se activó
+ * para otro cliente. Mismas columnas que `events`, con el mismo `id`. No se
+ * manda a nadie: vuelve a la cola solo si el teléfono se activa otra vez con
+ * el `assetID` que lo registró.
+ */
+@Entity(tableName = "held_events")
+class HeldEntity(
+    @PrimaryKey val id: Long,
+    val epoch: Long,
+    val eventID: Int,
+    val posAge: Int?,
+    val lat: Double?,
+    val lon: Double?,
+    val speed: Int?,
+    val course: Int?,
+    val bat: Int?,
+    val message: String?,
+    val photo: ByteArray?,
+    /** Huella del assetID que lo registró (`RecordStore.ownerMark`). */
+    val owner: String
+)
+
+/**
  * Tabla `config`: datos y constantes de la app (activationID, assetID,
- * token...). Las credenciales se guardan cifradas con el Android Keystore.
+ * token...). Las credenciales se guardan cifradas con el Android Keystore; el
+ * dueño de la cola, como huella.
  */
 @Entity(tableName = "config")
 data class ConfigEntity(

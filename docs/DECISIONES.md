@@ -225,6 +225,13 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
 - **Teléfono activado sin `assetID`** (se perdió la respuesta de `/activate`):
   no se deja entrar, porque no saldría nada, tampoco un SOS. Se explica y se
   pide otro código. Se evita si `/auth` devuelve el `assetID` (P-84).
+- **Teléfono que pasa a otro cliente** (Gustavo, 27/12): lo que quedó sin
+  enviar no se le manda al cliente nuevo. Al activar con otro `assetID` se
+  retiene en `held_events`, sin vencimiento, y el mapa, las métricas y el
+  historial arrancan vacíos. Si vuelve el `assetID` original, sale solo. La
+  app distingue clientes por el `assetID`: si el servidor lo cambia al
+  reactivar el mismo cliente, también se retiene (P-89). Una foto de la 1.2.0
+  cuyo archivo no se pueda leer justo en ese momento se pierde.
 - **Última posición de otro conductor:** al activar de nuevo el teléfono, las
   posiciones anteriores no se usan para eventos ni latidos.
 - **Sesión de la 1.1.x:** va siempre a la activación; el envío viejo ya no

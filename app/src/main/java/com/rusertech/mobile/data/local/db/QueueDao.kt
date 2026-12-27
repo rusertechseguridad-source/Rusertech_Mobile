@@ -86,6 +86,34 @@ interface QueueDao {
     fun observeCount(): Flow<QueueCount>
 }
 
+/** Registros retenidos de una activación anterior (`held_events`). */
+@Dao
+interface HeldDao {
+    /** Toda la cola pasa a retenida, a nombre de [owner]. */
+    @Query("INSERT OR REPLACE INTO held_events (id, epoch, eventID, posAge, lat, lon, speed, course, bat, message, photo, owner) SELECT id, epoch, eventID, posAge, lat, lon, speed, course, bat, message, photo, :owner FROM events")
+    suspend fun copyQueue(owner: String)
+
+    @Query("DELETE FROM events")
+    suspend fun clearQueue()
+
+    @Query("SELECT DISTINCT owner FROM held_events")
+    suspend fun owners(): List<String>
+
+    /** Lo de [owner] vuelve a la cola con su mismo id. */
+    @Query("INSERT OR REPLACE INTO events (id, epoch, eventID, posAge, lat, lon, speed, course, bat, message, photo) SELECT id, epoch, eventID, posAge, lat, lon, speed, course, bat, message, photo FROM held_events WHERE owner = :owner")
+    suspend fun copyBack(owner: String)
+
+    @Query("DELETE FROM held_events WHERE owner = :owner")
+    suspend fun delete(owner: String)
+
+    /** Un 200 que llegó cuando ya estaban retenidos. */
+    @Query("DELETE FROM held_events WHERE id IN (:ids)")
+    suspend fun deleteIds(ids: List<Long>)
+
+    @Query("SELECT COUNT(*) FROM held_events")
+    suspend fun count(): Int
+}
+
 @Dao
 interface ConfigDao {
     @Query("SELECT value FROM config WHERE name = :name")

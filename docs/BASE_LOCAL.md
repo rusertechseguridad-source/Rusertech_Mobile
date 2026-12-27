@@ -1,18 +1,21 @@
 # Tablas de la app (base local del teléfono)
 
 SQLite, archivo `rusertech_db` en el almacenamiento privado de la app (solo la
-app lo lee). Versión 8 del esquema, app 1.3.0, 26/12/2026.
+app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
 
 | Tabla | Para qué | Columnas | Cuándo se borra |
 |---|---|---|---|
 | `events` | Cola de envío: lo que falta mandar a `/ingest` | 11 | Cada fila, con su 200 |
-| `config` | Claves del teléfono, cifradas | 2 | Al dar de baja el teléfono |
+| `config` | Claves del teléfono, cifradas | 2 | Al dar de baja el teléfono (menos `queueOwner`) |
 | `pending_locations` | Posiciones: mapa y métricas | 18 | Lo enviado, al cerrar el recorrido o a las 24 h |
 | `tracking_events` | Eventos: historial | 15 | Ídem |
 | `pending_attachments` | Fotos de carga: historial | 14 | Ídem |
+| `held_events` | Lo que quedó sin enviar de otro cliente | 12 | Cuando el teléfono vuelve a ese cliente y pasa a `events` |
 
-- `events` y `config` son el diseño acordado con Matías. Las otras tres son
+- `events` y `config` son el diseño acordado con Matías. Las demás son
   internas: el servidor no las conoce.
+- **Al terminar el viaje** se borra lo ya enviado de las tres internas. `events`
+  no espera al viaje: cada fila se borra con su propio 200.
 - Cada registro se guarda a la vez en `events` y en su tabla interna, en una
   sola transacción. **Lo que falta enviar no se borra nunca.**
 - "Oblig." = la columna no puede quedar vacía. "Clave" = identifica la fila.
@@ -80,13 +83,14 @@ o, sin el permiso de alarmas exactas, a unos 9.
 | Columna | Tipo | Oblig. | Qué es |
 |---|---|---|---|
 | `name` | texto | sí, clave | Nombre del dato |
-| `value` | texto | sí | El valor, **cifrado** con el Android Keystore |
+| `value` | texto | sí | El valor, **cifrado** con el Android Keystore (`queueOwner`, como huella) |
 
 | `name` | Qué guarda | De dónde sale |
 |---|---|---|
 | `activationID` | Código de activación, de un solo uso | Lo carga el conductor |
 | `assetID` | Número del teléfono en el servidor; va en cada registro | Respuesta de `/activate` |
 | `token` | Sesión vigente (Bearer) | Respuesta de `/auth` |
+| `queueOwner` | Huella (SHA-256) del `assetID` al que pertenece lo que hay en `events` | Lo calcula la app; sigue después de una baja |
 
 ## 3. `pending_locations` — posiciones
 
@@ -167,6 +171,28 @@ conserva hasta mandar una posición, como mucho 24 h.
 
 Con el 200 se borra la imagen; el renglón queda como "Subida" hasta cerrar el
 recorrido o 24 h.
+
+## 6. `held_events` — retenidos de otro cliente
+
+Si el teléfono se activa con otro `assetID`, lo que faltaba enviar pasa de
+`events` a esta tabla y se vacían las tres internas: el cliente nuevo no lo
+recibe ni lo ve. No se manda a nadie. Si el teléfono vuelve a activarse con el
+`assetID` original, las filas regresan a `events` y salen.
+
+| Columna | Tipo | Oblig. | Qué es |
+|---|---|---|---|
+| `id` | entero | sí, clave | El mismo que tenía en `events` |
+| `epoch` | entero | sí | Igual que en `events` |
+| `eventID` | entero | sí | Igual que en `events` |
+| `posAge` | entero | no | Igual que en `events` |
+| `lat` | real | no | Igual que en `events` |
+| `lon` | real | no | Igual que en `events` |
+| `speed` | entero | no | Igual que en `events` |
+| `course` | entero | no | Igual que en `events` |
+| `bat` | entero | no | Igual que en `events` |
+| `message` | texto | no | Igual que en `events` |
+| `photo` | BLOB | no | Igual que en `events` |
+| `owner` | texto | sí | Huella del `assetID` que lo registró |
 
 ## Tablas que agrega el sistema
 

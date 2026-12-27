@@ -66,6 +66,11 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
   `install -r` (el código de activación es de un solo uso). Reporte
   `2026-12-26_room_v8_cola.md`, con la lista de pruebas.
 
+- **Room v9 (27/12/2026):** `held_events` retiene lo que quedó sin enviar
+  cuando el teléfono se activa con otro `assetID`; no se le manda al cliente
+  nuevo. Regla en `docs/DECISIONES.md`, a confirmar con Matías en P-89.
+  Reporte `2026-12-27_cambio_de_cliente.md`.
+
 - 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
   código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
   (activación, canje, viaje, puntos, migración 6→7 y cierre). APK de debug
@@ -242,8 +247,8 @@ FusedLocationProvider, Foreground Service, osmdroid.
    (`androidx.compose.runtime.saveable.rememberSaveable`,
    `kotlinx.serialization.json.jsonObject/jsonPrimitive`,
    `androidx.compose.ui.graphics.toArgb`, etc.).
-9. Migraciones de Room: siempre aditivas y encadenadas (hoy v8,
-   `MIGRATION_2_3` … `MIGRATION_7_8` en `DatabaseModule.kt`). Nunca
+9. Migraciones de Room: siempre aditivas y encadenadas (hoy v9,
+   `MIGRATION_2_3` … `MIGRATION_8_9` en `DatabaseModule.kt`). Nunca
    destructive migration.
 10. Config operativa remota (6 parámetros) llega en el login; los defaults
     locales en `OperationalConfig.kt` son obligatorios.

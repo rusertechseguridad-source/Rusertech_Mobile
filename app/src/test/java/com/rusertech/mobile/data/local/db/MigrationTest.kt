@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.rusertech.mobile.di.MIGRATION_7_8
+import com.rusertech.mobile.di.MIGRATION_8_9
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -17,7 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import java.io.File
 
 /**
- * De la versión 7 (la instalada hoy) a la 8: lo pendiente pasa a la cola con
+ * De la versión 7 (la instalada hoy) a la actual: lo pendiente pasa a la cola con
  * el formato de envío y no se pierde ninguna fila. Room además compara el
  * esquema resultante con el declarado al abrir la base.
  */
@@ -50,7 +51,7 @@ class MigrationTest {
             sql.version = 7
         }
         db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(MIGRATION_7_8).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_7_8, MIGRATION_8_9).allowMainThreadQueries().build()
     }
 
     private fun SQLiteDatabase.point(id: Int, synced: Int, heartbeat: Int = 0, age: String = "NULL", battery: Int = 80) = execSQL(
@@ -110,5 +111,6 @@ class MigrationTest {
         assertEquals(0, db.queueDao().count())
         db.configDao().put(ConfigEntity("a", "1")); db.configDao().put(ConfigEntity("a", "2"))
         assertEquals("2", db.configDao().get("a"))
+        assertEquals(0, db.heldDao().count())
     }
 }

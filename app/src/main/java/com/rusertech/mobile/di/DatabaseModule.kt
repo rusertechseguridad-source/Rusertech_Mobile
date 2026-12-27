@@ -103,12 +103,23 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+/** Tabla `held_events`: lo sin enviar de una activación anterior. */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "CREATE TABLE IF NOT EXISTS `held_events` (`id` INTEGER NOT NULL, `epoch` INTEGER NOT NULL, " +
+                "`eventID` INTEGER NOT NULL, `posAge` INTEGER, `lat` REAL, `lon` REAL, `speed` INTEGER, " +
+                "`course` INTEGER, `bat` INTEGER, `message` TEXT, `photo` BLOB, `owner` TEXT NOT NULL, PRIMARY KEY(`id`))"
+        )
+    }
+}
+
 @Module @InstallIn(SingletonComponent::class)
 object DatabaseModule {
     @Provides @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "rusertech_db")
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
             .build()
 
     @Provides fun provideLocationDao(db: AppDatabase): LocationDao = db.locationDao()

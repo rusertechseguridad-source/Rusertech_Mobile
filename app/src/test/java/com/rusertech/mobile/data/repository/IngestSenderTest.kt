@@ -446,6 +446,63 @@ class IngestSenderTest {
         assertEquals(0, queued())
     }
 
+    /** Lo que dejó sin enviar el cliente anterior no le llega al nuevo. */
+    @Test fun anotherClientNeverGetsWhatWasPending() = runBlocking {
+        scope.cancel()
+        sender.claimQueue(1)
+        point(t0); event("MOB_SOS", t0 + 1); photo(t0 + 2)
+        sender.claimQueue(2)
+        coEvery { prefs.assetId() } returns "2"
+        assertEquals(0, queued())
+        assertEquals(3, db.heldDao().count())
+        assertTrue(db.locationDao().getTrackSince(0).isEmpty())
+        assertTrue(db.eventDao().getUnsynced().isEmpty())
+        point(t0 + 10)
+        assertEquals(1, sender.sendAll())
+        assertEquals(listOf(2L), requests.flatten().map { it.assetId })
+
+        // El teléfono vuelve al primer cliente: ahí sí sale, con su assetID.
+        requests.clear()
+        coEvery { prefs.assetId() } returns "1"
+        assertEquals(3, sender.sendAll())
+        assertEquals(setOf(0, 1, 19), requests.flatten().map { it.eventID }.toSet())
+        assertTrue(requests.flatten().all { it.assetId == 1L })
+        assertEquals("AQID", requests.flatten().single { it.eventID == 19 }.photo)
+        assertEquals(0, db.heldDao().count())
+    }
+
+    /** Código nuevo para el mismo assetID: no se retiene nada. */
+    @Test fun theSameClientKeepsItsQueue() = runBlocking {
+        scope.cancel()
+        sender.claimQueue(1)
+        point()
+        sender = newSender()
+        sender.claimQueue(1)
+        assertEquals(0, db.heldDao().count())
+        // La base no guarda el assetID a la vista.
+        assertFalse(db.configDao().get("queueOwner")!!.endsWith(":1"))
+        assertEquals(1, sender.sendAll())
+    }
+
+    /** Un envío en curso del cliente anterior no toma registros del nuevo. */
+    @Test fun aRunningSendStopsWhenTheClientChanges() = runBlocking {
+        scope.cancel()
+        sender.claimQueue(1)
+        repeat(600) { point(t0 + it) }
+        val arrived = CompletableDeferred<Unit>()
+        val go = CompletableDeferred<Unit>()
+        server = { arrived.complete(Unit); go.await(); ok(it.size) }
+        val running = async(Dispatchers.IO) { runCatching { sender.sendLight() } }
+        arrived.await()
+        sender.claimQueue(2)
+        repeat(3) { point(t0 + 1_000 + it) }
+        go.complete(Unit)
+        assertTrue(running.await().isFailure)
+        assertEquals(1, requests.size)
+        assertEquals(3, queued())
+        assertEquals("lo confirmado tarde no queda retenido", 100, db.heldDao().count())
+    }
+
     /** También se espacia si el que está colgado es el envío normal. */
     @Test fun quickSendBacksOffBehindAStuckSend() = runBlocking {
         // Sin el ciclo automático: con red, se llevaría el registro antes.

@@ -20,7 +20,7 @@ La base es de Matías y no está documentada acá. Lo que la app necesita que gu
 | Token de sesión | Room, tabla `config` | Cifrado con AES-GCM (Android Keystore) |
 | Nombre y perfil del conductor | DataStore | Texto |
 | Selfie | Archivo privado `driver_photo` | Fuera de los respaldos de Android |
-| Puntos, eventos y fotos pendientes | Room (`rusertech_db`, v8), tabla `events` | Se guardan antes de intentar la red; suben cuando hay señal |
+| Puntos, eventos y fotos pendientes | Room (`rusertech_db`, v9), tabla `events` | Se guardan antes de intentar la red; suben cuando hay señal |
 
 Nada de esto sale en los registros de la app: el `Authorization` está oculto y los cuerpos no se
 registran.

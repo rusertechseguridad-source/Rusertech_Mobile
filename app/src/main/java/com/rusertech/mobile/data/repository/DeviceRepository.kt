@@ -57,7 +57,8 @@ class DeviceRepository @Inject constructor(
     private val authEventBus: com.rusertech.mobile.data.remote.api.AuthEventBus,
     private val locationRepository: LocationRepository,
     private val eventRepository: EventRepository,
-    private val attachmentRepository: AttachmentRepository
+    private val attachmentRepository: AttachmentRepository,
+    private val ingestSender: IngestSender
 ) {
     private companion object {
         const val TAG = "DeviceRepository"
@@ -93,11 +94,19 @@ class DeviceRepository @Inject constructor(
     private suspend fun activated(): ActivateResult =
         missingAssetMessage()?.let { ActivateResult.Rejected(it) } ?: ActivateResult.Done
 
-    /** Las posiciones anteriores a esta activación pueden ser de otro conductor. */
+    /**
+     * Las posiciones anteriores a esta activación pueden ser de otro conductor,
+     * y lo que quedó sin enviar, de otro cliente: con un `assetID` distinto se
+     * retiene antes de registrar nada nuevo.
+     */
     private suspend fun saveNewActivation(code: String) = authLock.withLock {
         // Una sesión reciente es del código anterior: se pide otra.
         lastAuthOkAt = 0L
         prefs.setLastForeignPositionId(locationDao.lastId())
+        val asset = prefs.assetId()?.toLongOrNull()
+        // Está guardado pero no se pudo leer: seguir mezclaría las dos colas.
+        if (asset == null && prefs.hasAssetId()) throw IOException("assetID ilegible por ahora")
+        if (asset != null) ingestSender.claimQueue(asset)
         prefs.saveActivationId(code)
     }
 
@@ -293,7 +302,8 @@ class DeviceRepository @Inject constructor(
      * baja): se borran el código y el assetID. Con una sesión abierta se borra
      * todo el registro, se detiene el seguimiento y la app vuelve a la
      * activación (NavGraph observa [UserPreferences.hasActivation]). La cola
-     * de Room se conserva y sube después de activar de nuevo.
+     * de Room se conserva: sube al activar de nuevo con el mismo `assetID`; con
+     * otro, queda retenida ([IngestSender.claimQueue]).
      */
     private suspend fun onActivationRejected() = withContext(NonCancellable) {
         // Con un viaje o seguimiento en curso, o un SOS reciente sin enviar,
