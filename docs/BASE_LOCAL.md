@@ -1,31 +1,40 @@
-# Base local del teléfono (Room / SQLite)
+# Tablas de la app (base local del teléfono)
 
-Archivo `rusertech_db` en el almacenamiento privado de la app (solo la app lo
-lee). Room, versión 8 del esquema (26/12/2026, diseño acordado con Matías).
+SQLite, archivo `rusertech_db` en el almacenamiento privado de la app (solo la
+app lo lee). Versión 8 del esquema, app 1.3.0, 26/12/2026.
 
-| Tabla | Para qué | Cuándo se borra |
-|---|---|---|
-| `events` | Cola de envío: un registro por fila, como sale por `/ingest` | Cada fila, con su 200 |
-| `config` | Datos y constantes de la app | Al dar de baja el teléfono |
-| `pending_locations`, `tracking_events`, `pending_attachments` | Internas: mapa, métricas e historial | Lo enviado, al cerrar el recorrido o a las 24 h |
+| Tabla | Para qué | Columnas | Cuándo se borra |
+|---|---|---|---|
+| `events` | Cola de envío: lo que falta mandar a `/ingest` | 11 | Cada fila, con su 200 |
+| `config` | Claves del teléfono, cifradas | 2 | Al dar de baja el teléfono |
+| `pending_locations` | Posiciones: mapa y métricas | 18 | Lo enviado, al cerrar el recorrido o a las 24 h |
+| `tracking_events` | Eventos: historial | 15 | Ídem |
+| `pending_attachments` | Fotos de carga: historial | 14 | Ídem |
 
-Cada registro se guarda a la vez en `events` y en su tabla interna (una sola
-transacción). Lo que falta enviar no se borra nunca.
+- `events` y `config` son el diseño acordado con Matías. Las otras tres son
+  internas: el servidor no las conoce.
+- Cada registro se guarda a la vez en `events` y en su tabla interna, en una
+  sola transacción. **Lo que falta enviar no se borra nunca.**
+- "Oblig." = la columna no puede quedar vacía. "Clave" = identifica la fila.
+- No hay valores por defecto ni claves foráneas en la base: los completa la app.
 
-## `events` — cola de envío
+## 1. `events` — cola de envío
 
-| Columna | Tipo | Qué es |
-|---|---|---|
-| `id` | entero | Autoincremental. No se manda al servidor |
-| `epoch` | entero | Hora UTC en **segundos** (Unix). Se manda como `datetime` |
-| `eventID` | entero | Tabla de `CONTRATO_SERVIDOR.md` (0 posición, 1 SOS, 11 latido, 16 a 19 fotos...) |
-| `posAge` | entero | Segundos desde la última posición, 0 a 255. 0 = posición nueva; 255 = 255 s o más, o nunca hubo |
-| `lat`, `lon` | real | 5 decimales; vacías si el teléfono nunca tuvo una posición |
-| `speed` | entero | km/h |
-| `course` | entero | Grados, 0 a 359 |
-| `bat` | entero | Batería en negativo, 0 a -100 |
-| `message` | texto | Detalle y nota del evento o de la foto |
-| `photo` | BLOB | JPEG crudo (hasta ~500 KB); a base64 solo al enviarlo |
+| Columna | Tipo | Oblig. | Qué es | Campo en `/ingest` |
+|---|---|---|---|---|
+| `id` | entero | sí, clave | Autoincremental | no se manda |
+| `epoch` | entero | sí | Hora UTC en **segundos** (Unix) | `datetime` (texto ISO) |
+| `eventID` | entero | sí | Tipo de registro (tabla de abajo) | `eventID` |
+| `posAge` | entero | no | Segundos desde la última posición, 0 a 255. 0 = posición nueva; 255 = 255 s o más, o nunca hubo. Vacío solo en filas que venían de la versión 7 | `posAge` (todavía no viaja) |
+| `lat` | real | no | Latitud, 5 decimales. Vacía si no había ninguna posición | `lat` |
+| `lon` | real | no | Longitud, ídem | `lon` |
+| `speed` | entero | no | km/h. Vacía en latidos y fotos | `speed` |
+| `course` | entero | no | Rumbo en grados, 0 a 359. Vacío en latidos y fotos | `course` |
+| `bat` | entero | no | Batería en negativo, 0 a -100 | `bat` |
+| `message` | texto | no | Detalle y nota del evento o de la foto | `message` (todavía no viaja) |
+| `photo` | BLOB | no | JPEG crudo (hasta ~500 KB), solo en fotos | `photo` (en base64) |
+
+El `assetID` no está en la fila: se agrega al enviar, desde `config`.
 
 `posAge` y `message` se guardan, pero **todavía no viajan**: se activan cuando
 `/ingest` los acepte (`IngestMapper.SEND_POS_AGE_AND_MESSAGE`).
@@ -34,80 +43,152 @@ Nunca pasan más de 30 s sin una fila nueva mientras se hace el seguimiento,
 haya o no GPS. Con el teléfono dormido por Android puede estirarse a 1 minuto
 o, sin el permiso de alarmas exactas, a unos 9.
 
-## `config` — datos de la app
+### Valores de `eventID`
 
-| Columna | Tipo | Qué es |
+| `eventID` | Qué es | `type` en la tabla interna |
 |---|---|---|
-| `name` | texto | `activationID`, `assetID`, `token` |
-| `value` | texto | El valor, **cifrado** con el Android Keystore |
+| 0 | Posición GPS nueva | (`pending_locations`, `isHeartbeat` = 0) |
+| 1 | SOS | `MOB_SOS` |
+| 2 | Solicitud de contacto | `MOB_COMM` |
+| 3 | Checkpoint | `MOB_CHKPT` |
+| 4 | Incidente | `MOB_INCIDENT` |
+| 5 | Parada no declarada | `MOB_STOP` |
+| 6 | Parada autorizada | `MOB_STOP_AUTH` |
+| 7 | Parada sanitaria | `MOB_STOP_SANIT` |
+| 8 | Destino intermedio | `MOB_WAYPOINT` |
+| 9 | Reanudación | `MOB_RESUME` |
+| 10 | Batería baja | `MOB_LOWBAT` |
+| 11 | Latido: sigue activo, sin posición nueva. Repite la última conocida | (`pending_locations`, `isHeartbeat` = 1) |
+| 12 a 15 | Reservados para custodia | — |
+| 16 | Foto: inicio de carga | `CARGO_START` |
+| 17 | Foto: entrega | `CARGO_END` |
+| 18 | Foto: incidente | `INCIDENT` |
+| 19 | Foto: otra | `OTHER` |
 
-## Tablas internas
+### Ejemplo (datos inventados)
 
-Las horas son milisegundos UTC. `queueId` es el `id` de su fila en `events`.
+| `id` | `epoch` | `eventID` | `posAge` | `lat` | `lon` | `speed` | `course` | `bat` | `message` | `photo` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 101 | 1798300800 | 0 | 0 | -34.60372 | -58.38159 | 62 | 184 | -80 | | |
+| 102 | 1798300830 | 11 | 30 | -34.60372 | -58.38159 | | | -80 | | |
+| 103 | 1798300841 | 1 | 41 | -34.60372 | -58.38159 | 62 | 184 | -79 | | |
+| 104 | 1798300900 | 16 | 12 | -34.60401 | -58.38160 | | | -79 | Precinto colocado | (JPEG) |
+| 105 | 1798300930 | 11 | 255 | | | | | -79 | | |
 
-### `pending_locations` — posiciones
+## 2. `config` — claves del teléfono
 
-| Columna | Tipo | Qué es |
+| Columna | Tipo | Oblig. | Qué es |
+|---|---|---|---|
+| `name` | texto | sí, clave | Nombre del dato |
+| `value` | texto | sí | El valor, **cifrado** con el Android Keystore |
+
+| `name` | Qué guarda | De dónde sale |
 |---|---|---|
-| `id` | entero | Id interno |
-| `latitude`, `longitude` | real | Posición GPS |
-| `accuracy` | real | Precisión del fix, en metros |
-| `speed` | real | Velocidad en m/s (se manda en km/h) |
-| `heading` | real | Rumbo en grados (se manda como `course`) |
-| `altitude` | real | Altura en metros (no se manda) |
-| `battery` | entero | Batería en % al guardar el punto (se manda en negativo) |
-| `timestamp` | entero | Hora del fix GPS (en un latido, la hora en que se emitió) |
-| `tripId` | texto | Viaje (versión anterior de la API) |
-| `isSynced` | 0/1 | 1 = el servidor respondió 200 |
-| `isHeartbeat` | 0/1 | 1 = latido de presencia (eventID 11), con la última posición conocida |
-| `fixAgeSeconds` | entero | En un latido: antigüedad del fix que reutiliza |
-| `plate` | texto | Patente vigente al guardar |
-| `authorizationId` | texto | Recorrido (código por viaje o libre) al que pertenece |
-| `documentId` | texto | DNI del conductor al guardar |
-| `driverState` | texto | Estado declarado (en viaje, descanso...) |
+| `activationID` | Código de activación, de un solo uso | Lo carga el conductor |
+| `assetID` | Número del teléfono en el servidor; va en cada registro | Respuesta de `/activate` |
+| `token` | Sesión vigente (Bearer) | Respuesta de `/auth` |
 
-Se conserva siempre la última posición (sirve para los eventos sin GPS).
+## 3. `pending_locations` — posiciones
 
-### `tracking_events` — eventos
+Las horas de las tres tablas internas son **milisegundos** UTC.
 
-| Columna | Tipo | Qué es |
-|---|---|---|
-| `id` | entero | Id interno |
-| `type` | texto | Código del evento (`MOB_SOS`, `MOB_CHKPT`...; tabla de `eventID` en `CONTRATO_SERVIDOR.md`) |
-| `latitude`, `longitude` | real | Dónde ocurrió |
-| `timestamp` | entero | Cuándo ocurrió |
-| `notes` | texto | Nota del conductor (va en `events.message`) |
-| `metadataJson` | texto | Detalle; a `events.message` pasa la categoría o el lugar |
-| `tripId` | texto | Viaje (versión anterior de la API) |
-| `isSynced` | 0/1 | 1 = el servidor respondió 200 |
-| `awaitingFix` | 0/1 | 1 = se creó sin ninguna posición; sale igual, sin `lat`/`lon` |
-| `plate`, `authorizationId`, `documentId`, `driverState` | texto | Igual que en posiciones |
+| Columna | Tipo | Oblig. | Qué es |
+|---|---|---|---|
+| `id` | entero | sí, clave | Autoincremental |
+| `latitude` | real | sí | Latitud del GPS, sin redondear |
+| `longitude` | real | sí | Longitud del GPS, sin redondear |
+| `accuracy` | real | sí | Precisión, en metros |
+| `speed` | real | sí | Velocidad en **m/s** (se manda en km/h) |
+| `heading` | real | sí | Rumbo en grados (se manda como `course`) |
+| `altitude` | real | sí | Altura en metros (no se manda) |
+| `battery` | entero | sí | Batería en % (se manda en negativo). Fuera de 0 a 100 = no se conoce |
+| `timestamp` | entero | sí | Hora del GPS. En un latido, la hora en que se emitió |
+| `tripId` | texto | no | Viaje de la API anterior |
+| `isSynced` | 0/1 | sí | 1 = el servidor respondió 200 |
+| `isHeartbeat` | 0/1 | sí | 1 = latido, con la última posición conocida |
+| `fixAgeSeconds` | entero | no | Solo en latidos: antigüedad de la posición que repite |
+| `plate` | texto | no | Patente al guardar |
+| `authorizationId` | texto | no | Recorrido (viaje o libre) al que pertenece |
+| `documentId` | texto | no | DNI (o id) del conductor al guardar |
+| `driverState` | texto | no | `en_route`, `stopped_waypoint`, `stopped_authorized` o `stopped_sanitary` |
+| `queueId` | entero | no | `id` de su fila en `events`. Al confirmarse el envío esa fila se borra y este número queda sin uso |
 
-La velocidad y el rumbo del evento salen de la última posición GPS (hasta 60 s
-antes) al guardarlo. Sin una cercana, no se mandan.
+Índices: `isSynced` + `timestamp`; `timestamp`; `queueId`.
 
-### `pending_attachments` — fotos de carga
+La última fila se conserva siempre: da la posición de los eventos sin GPS. Un
+latido sin ninguna posición conocida va solo a `events`.
 
-| Columna | Tipo | Qué es |
-|---|---|---|
-| `id` | entero | Id interno |
-| `localPath` | texto | Vacío: la imagen está en `events.photo` (con ruta, es de una versión anterior y pasa a la cola en el primer envío) |
-| `type` | texto | `CARGO_START`, `CARGO_END`, `INCIDENT`, `OTHER` (eventID 16 a 19) |
-| `notes` | texto | Nota de la foto (va en `events.message`) |
-| `latitude`, `longitude` | real | Dónde se sacó (0,0 = sin posición, no se manda) |
-| `timestamp` | entero | Cuándo se sacó |
-| `tripId` | texto | Viaje (versión anterior de la API) |
-| `isUploaded` | 0/1 | 1 = el servidor respondió 200 |
-| `remoteUrl` | texto | URL de la foto en la API anterior (vacío con el servidor propio) |
-| `plate`, `authorizationId`, `documentId` | texto | Igual que en posiciones |
+## 4. `tracking_events` — eventos
 
-Con el 200 se borra la imagen; el renglón queda como "Subida" en "Fotos de
-carga" hasta cerrar el recorrido o 24 h.
+| Columna | Tipo | Oblig. | Qué es |
+|---|---|---|---|
+| `id` | entero | sí, clave | Autoincremental |
+| `type` | texto | sí | Código `MOB_...` (tabla de `eventID`) |
+| `latitude` | real | sí | Dónde ocurrió. 0 si `awaitingFix` = 1 |
+| `longitude` | real | sí | Ídem |
+| `timestamp` | entero | sí | Cuándo ocurrió |
+| `notes` | texto | sí | Nota del conductor (puede ser texto vacío). Va en `events.message` |
+| `metadataJson` | texto | sí | Detalle en JSON (`{}` si no hay). A `events.message` pasa la categoría, el lugar o la referencia |
+| `tripId` | texto | no | Viaje de la API anterior |
+| `isSynced` | 0/1 | sí | 1 = el servidor respondió 200 |
+| `awaitingFix` | 0/1 | sí | 1 = sin ninguna posición; sale igual, sin `lat`/`lon` |
+| `plate` | texto | no | Patente al guardar |
+| `authorizationId` | texto | no | Recorrido al que pertenece |
+| `documentId` | texto | no | DNI (o id) del conductor al guardar |
+| `driverState` | texto | no | Igual que en posiciones |
+| `queueId` | entero | no | `id` de su fila en `events`. Al confirmarse el envío esa fila se borra y este número queda sin uso |
 
-## Fuera de Room (DataStore)
+Índices: `isSynced` + `timestamp`; `timestamp`; `queueId`.
 
-Estado de la app, no cola: conductor, recorrido en curso, configuración operativa, último envío con 200
-y el medidor de datos. Está en `UserPreferences.kt`.
+La velocidad y el rumbo que van a `events` salen de la posición GPS más cercana
+(hasta 60 s). Sin una cercana, no se mandan. Un SOS enviado sin ubicación se
+conserva hasta mandar una posición, como mucho 24 h.
+
+## 5. `pending_attachments` — fotos de carga
+
+| Columna | Tipo | Oblig. | Qué es |
+|---|---|---|---|
+| `id` | entero | sí, clave | Autoincremental |
+| `localPath` | texto | sí | Texto vacío: la imagen está en `events.photo`. Con ruta, es de una versión anterior y pasa a la cola en el primer envío |
+| `type` | texto | sí | `CARGO_START`, `CARGO_END`, `INCIDENT` u `OTHER` |
+| `notes` | texto | sí | Nota de la foto (puede ser texto vacío). Va en `events.message` |
+| `latitude` | real | sí | Dónde se guardó. 0 y 0 = sin posición, no se manda |
+| `longitude` | real | sí | Ídem |
+| `timestamp` | entero | sí | Cuándo se tocó "Enviar" |
+| `tripId` | texto | no | Viaje de la API anterior |
+| `isUploaded` | 0/1 | sí | 1 = el servidor respondió 200 |
+| `remoteUrl` | texto | no | Dirección de la foto en la API anterior. Vacía con el servidor propio |
+| `plate` | texto | no | Patente al guardar |
+| `authorizationId` | texto | no | Recorrido al que pertenece |
+| `documentId` | texto | no | DNI (o id) del conductor al guardar |
+| `queueId` | entero | no | `id` de su fila en `events`. Al confirmarse el envío esa fila se borra y este número queda sin uso |
+
+Índices: `isUploaded` + `timestamp`; `queueId`.
+
+Con el 200 se borra la imagen; el renglón queda como "Subida" hasta cerrar el
+recorrido o 24 h.
+
+## Tablas que agrega el sistema
+
+Se ven al abrir el archivo y no son de la app: `android_metadata` (idioma),
+`room_master_table` (control de versión del esquema) y `sqlite_sequence`
+(último `id` usado en cada tabla).
+
+## Lo que se guarda fuera de la base
+
+No son tablas. Datos sueltos en `files/datastore/rusertech_prefs.preferences_pb`:
+
+| Grupo | Claves |
+|---|---|
+| Teléfono | `installation_id` (se manda como `fcmUser`), `has_activation`, `has_token`, `activation_revoked`, `last_foreign_position` |
+| Conductor | `driver_name`, `driver_id`, `document_id`, `driver_profile` (`truck` o `custody`), `driver_photo_at` |
+| Recorrido en curso | `auth_id`, `auth_plate`, `auth_type` (`trip` o `free`), `auth_profile`, `auth_trip_id`, `is_tracking`, `driver_state`, `pending_auth_close` |
+| Viaje | `trip_id`, `trip_origin`, `trip_destination`, `trip_cargo`, `trip_started_at`, `pending_trip_close` |
+| Configuración operativa | `op_stop_threshold_minutes`, `op_interval_moving_seconds`, `op_interval_idle_seconds`, `op_min_displacement_meters`, `op_max_accuracy_meters`, `op_auto_resume_minutes` |
+| Métricas y avisos | `last_ingest_ok_at`, `data_last_raw`, `data_total`, `data_run_key`, `data_run`, `trail_cleared_at`, `late_delivery_at`, `event_sync_auth_failed`, `oem_setup_dismissed` |
+| De versiones anteriores | `plate`, `activation_code`, `avl_user_code`, `api_key`, `activation_request_id`, `activation_id_enc`, `asset_id_enc`, `device_token_enc` (las tres últimas pasaron a `config`) |
+
+La foto del conductor es el archivo `files/driver_photo`.
 
 ## Cómo mirarla
 
