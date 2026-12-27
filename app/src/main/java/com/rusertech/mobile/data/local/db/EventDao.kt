@@ -21,6 +21,14 @@ interface EventDao {
     @Query("UPDATE tracking_events SET isSynced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
 
+    /** SOS listos para enviar: salen antes que todo lo demás, en su propio lote. */
+    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 AND type = 'MOB_SOS' ORDER BY timestamp ASC LIMIT :limit")
+    suspend fun getUnsyncedSos(limit: Int): List<EventEntity>
+
+    /** De [ids], los que siguen sin enviar (control previo a mandarlos). */
+    @Query("SELECT id FROM tracking_events WHERE id IN (:ids) AND isSynced = 0")
+    suspend fun stillUnsynced(ids: List<Long>): List<Long>
+
     @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1")
     suspend fun countAwaitingFix(): Int
 
@@ -49,6 +57,10 @@ interface EventDao {
     @Query("SELECT COUNT(*) FROM tracking_events WHERE isSynced = 0")
     fun getUnsyncedCount(): Flow<Int>
 
+    /** SOS sin enviar: en custodia no se cuentan a la vista como eventos. */
+    @Query("SELECT COUNT(*) FROM tracking_events WHERE isSynced = 0 AND type = 'MOB_SOS'")
+    fun observeUnsentSosCount(): Flow<Int>
+
     /**
      * P-34: hora de creación del evento listo para enviar (con posición) más
      * viejo que sigue sin salir; null si no hay ninguno. Los que esperan su
@@ -64,6 +76,14 @@ interface EventDao {
     @Query("DELETE FROM tracking_events WHERE isSynced = 1 AND timestamp < :before")
     suspend fun purgeSynced(before: Long)
 
+    /** Como [getUnsynced], salteando los que el servidor rechazó en este ciclo. */
+    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 AND id NOT IN (:skip) ORDER BY (type = 'MOB_SOS') DESC, timestamp ASC LIMIT :limit")
+    suspend fun getUnsyncedExcept(skip: List<Long>, limit: Int): List<EventEntity>
+
+    /** Métricas: eventos del recorrido por tipo. null = todos. */
+    @Query("SELECT type, COUNT(*) AS count FROM tracking_events WHERE (:auth IS NULL OR authorizationId = :auth) GROUP BY type ORDER BY count DESC")
+    fun observeCountByType(auth: String?): Flow<List<TypeCount>>
+
     /** FIX-7: purga total en logout — los eventos no llevan identidad propia. */
     @Query("DELETE FROM tracking_events")
     suspend fun deleteAll()
@@ -76,3 +96,6 @@ interface EventDao {
     @Query("UPDATE tracking_events SET plate = COALESCE(plate, :plate), documentId = COALESCE(documentId, :documentId) WHERE plate IS NULL OR documentId IS NULL")
     suspend fun backfillLegacy(plate: String, documentId: String)
 }
+
+/** Cantidad de eventos de un tipo (métricas). */
+data class TypeCount(val type: String, val count: Int)

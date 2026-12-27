@@ -117,7 +117,10 @@ class MapViewModel @Inject constructor(
                         isHeartbeat = it.isHeartbeat
                     )
                 }
+            // Custodia: el SOS es silencioso; el mapa se ve y se comparte sin él.
+            val custody = prefs.isCustodyProfile()
             _trailEvents.value = eventDao.getEventsSince(since)
+                .filter { !custody || it.type != com.rusertech.mobile.domain.model.EventType.SOS.code }
         }
     }
 

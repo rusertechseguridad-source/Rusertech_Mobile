@@ -15,7 +15,8 @@ Todas las llamadas mandan `X-App-Version` (versión de la app).
 
 **Métodos que faltan en este servidor.** La app ya los llama con rutas cortas propuestas al
 servidor (`code`, `code/active`, `code/{id}/close`, `trip`, `trip/active`,
-`trip/{id}/end`, `photo`); hoy responden 404 (`GET /code/active` verificado el 08/12/2026).
+`trip/{id}/end`); hoy responden 404 (`GET /code/active` verificado el 08/12/2026).
+Posiciones, eventos, SOS y fotos van todos por `/ingest`: no hacen falta métodos aparte.
 Tabla completa en la descripción de `openapi.yaml`; pendiente en P-84 de `docs/PENDIENTES.md`.
 Todas las rutas de la app están en `data/remote/api/Routes.kt`.
 
@@ -168,7 +169,7 @@ curl -s -X POST https://gps.rusertech.com:20779/auth \
   -d "{\"auth\":\"$CRED\"}"
 ```
 
-## 3. Subir posiciones y eventos
+## 3. Subir posiciones, eventos y fotos
 
 `POST https://gps.rusertech.com:20779/ingest` con `Authorization: Bearer <token>`.
 
@@ -196,12 +197,19 @@ es cambiar ese archivo.
 | Campo | Tipo | De dónde sale |
 |---|---|---|
 | `assetID` | entero | `assetID` del 201 de `/activate` (no cambia nunca) |
-| `datetime` | texto | Hora del fix GPS, UTC, sin milisegundos |
+| `datetime` | texto | UTC, sin milisegundos. Hora del fix GPS; en un evento o foto, cuándo ocurrió; en un latido, cuándo se emitió |
 | `eventID` | entero | Tabla abajo |
 | `lat`, `lon` | número | 5 decimales |
-| `speed` | entero | km/h (no va en los eventos) |
-| `course` | entero | 0 a 359, 0 si el GPS no da rumbo (no va en los eventos) |
+| `speed` | entero | km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va |
+| `course` | entero | 0 a 359, 0 si el GPS no da rumbo. En un evento, igual que `speed` |
 | `bat` | entero | % en negativo, 0 a -100; no va si no se conoce |
+| `photo` | texto | Solo en fotos (16 a 19): JPEG en base64. Sin foto no se manda |
+
+Siempre en lote: eventos y posiciones pendientes salen juntos, ordenados por hora
+(topes por pedido: 500 posiciones, 200 eventos). Cada foto sale después en su propia
+lista de 1 registro, para que un SOS no espere detrás de varios MB; los SOS
+salen siempre primero, en su propio lote. Dentro del teléfono cada registro tiene un id propio para marcar o
+borrar lo confirmado; no se envía.
 
 ### Números de `eventID`
 
@@ -218,7 +226,11 @@ es cambiar ese archivo.
 | 8 | Destino intermedio | `MOB_WAYPOINT` |
 | 9 | Reanudación del viaje | `MOB_RESUME` |
 | 10 | Batería baja | `MOB_LOWBAT` |
-| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora del envío | (heartbeat) |
+| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora en que se emitió | (heartbeat) |
+| 16 | Foto: inicio de carga (`photo` en base64) | foto `CARGO_START` |
+| 17 | Foto: entrega de carga | foto `CARGO_END` |
+| 18 | Foto: incidente | foto `INCIDENT` |
+| 19 | Foto: otra | foto `OTHER` |
 
 Reservados para custodia (todavía no los manda la app): 12 coacción, 13 sin
 respuesta, 14 check-in, 15 silencio. Un número asignado no cambia nunca de
@@ -226,9 +238,16 @@ significado; uno nuevo toma el siguiente libre.
 
 ### Salida
 
-- **200** `{"received": n}`: se marcan enviadas.
-- **400**: formato rechazado. Las posiciones **se conservan** y se reintenta en el próximo ciclo.
+- **200** `{"received": n}`: posiciones y eventos se marcan enviados (las posiciones se borran
+  al cerrar el recorrido; los eventos, a los 7 días). En una foto, con `received` ≥ 1 se borra
+  el archivo del teléfono (la foto sigue en la lista como "Subida" hasta cerrar el recorrido).
+- **400, 413, 422 o 500**: no tomado. El lote se parte a la mitad hasta aislar el registro que
+  falla; el resto sale. Los rechazados **se conservan** y se prueban a los 10 minutos (un SOS,
+  al minuto).
+- Timeout o corte de conexión con red: se reintenta cada 15 s (hasta 40 veces).
+- Una foto que falla (413 por tamaño, 5xx, timeout) espera 1 min, después el doble, hasta 1 h.
 - **401**: la app pide un token nuevo.
+- **403**: acceso dado de baja; la app detiene el seguimiento. No usarlo para otro error.
 - Otro código o sin red: se reintenta.
 
 Sin `assetID` guardado (por ejemplo, teléfono activado por un 409 que no lo recibió), no se

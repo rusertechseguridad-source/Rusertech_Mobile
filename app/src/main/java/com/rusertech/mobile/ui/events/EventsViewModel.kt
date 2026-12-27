@@ -33,9 +33,15 @@ class EventsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     private val _feedback = MutableStateFlow<String?>(null)
     val feedback: StateFlow<String?> = _feedback.asStateFlow()
+    // Custodia: el SOS es silencioso, no queda a la vista en el historial.
     val recentEvents: StateFlow<List<EventEntity>> = eventRepository.getRecent()
+        .combine(userPreferences.driverProfile) { events, profile ->
+            if (profile == "custody") events.filter { it.type != EventType.SOS.code } else events
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val pendingCount: StateFlow<Int> = eventRepository.getUnsyncedCount()
+    val pendingCount: StateFlow<Int> = combine(
+        eventRepository.getUnsyncedCount(), eventRepository.observeUnsentSosCount(), userPreferences.driverProfile
+    ) { all, sos, profile -> if (profile == "custody") all - sos else all }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun fireEvent(type: EventType, metadata: Map<String, String> = emptyMap()) {

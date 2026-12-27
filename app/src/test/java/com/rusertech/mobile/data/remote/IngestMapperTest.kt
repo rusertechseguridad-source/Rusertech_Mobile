@@ -13,7 +13,8 @@ import org.junit.Test
 
 class IngestMapperTest {
     // Misma configuración que NetworkModule.provideJson().
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+    // La misma configuración que usa la app (explicitNulls = false: lo null no se envía).
+    private val json = com.rusertech.mobile.di.NetworkModule.provideJson()
 
     @Test
     fun `posicion con el formato del ejemplo del servidor`() {
@@ -80,11 +81,47 @@ class IngestMapperTest {
     }
 
     @Test
+    fun `evento con la velocidad y el rumbo de la posicion cercana`() {
+        val e = IngestMapper.event(38L, 2, 0L, -34.6, -58.4, 50, speedMs = 10f, headingDeg = 359.6f)
+        assertEquals(36, e.speed)
+        assertEquals(0, e.course)
+    }
+
+    @Test
     fun `auth viaja en el campo auth`() {
         val obj = json.parseToJsonElement(
             json.encodeToString(com.rusertech.mobile.data.remote.api.AuthRequest.serializer(), com.rusertech.mobile.data.remote.api.AuthRequest("x"))
         ).jsonObject
         assertEquals("x", obj["auth"]!!.jsonPrimitive.content)
         assertFalse(obj.containsKey("cred"))
+    }
+
+    @Test
+    fun `la foto viaja en photo en base64 y sin foto el campo no se envia`() {
+        val jpeg = byteArrayOf(1, 2, 3)
+        val p = IngestMapper.photo(38L, "CARGO_START", 0L, -34.6, -58.4, 50, jpeg)
+        assertEquals(16, p.eventID)
+        assertEquals("AQID", p.photo)
+        val withPhoto = json.parseToJsonElement(
+            json.encodeToString(kotlinx.serialization.builtins.ListSerializer(IngestPoint.serializer()), listOf(p))
+        ).jsonArray[0].jsonObject
+        assertEquals("AQID", withPhoto["photo"]!!.jsonPrimitive.content)
+        assertFalse(withPhoto.containsKey("pic"))
+        val e = IngestMapper.event(38L, 1, 0L, -34.6, -58.4, 50)
+        val noPhoto = json.parseToJsonElement(
+            json.encodeToString(kotlinx.serialization.builtins.ListSerializer(IngestPoint.serializer()), listOf(e))
+        ).jsonArray[0].jsonObject
+        assertFalse(noPhoto.containsKey("photo"))
+    }
+
+    @Test
+    fun `cada tipo de foto tiene su eventID, distinto de los eventos`() {
+        assertEquals(17, IngestMapper.photoId("CARGO_END"))
+        assertEquals(18, IngestMapper.photoId("INCIDENT"))
+        assertEquals(19, IngestMapper.photoId("OTHER"))
+        assertEquals(19, IngestMapper.photoId("DESCONOCIDO"))
+        val ids = com.rusertech.mobile.domain.model.AttachmentType.entries.map { IngestMapper.photoId(it.code) }
+        assertEquals(ids.size, ids.toSet().size)
+        assertFalse(ids.any { it in IngestMapper.EVENT_IDS.values })
     }
 }

@@ -6,7 +6,6 @@ import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.HubRawPayload
-import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.data.remote.sync.SyncScheduler
 import com.rusertech.mobile.domain.model.EventType
@@ -51,7 +50,8 @@ class EventRepository @Inject constructor(
     private val locationDao: LocationDao,
     private val api: TrackingApi,
     private val networkUtil: NetworkUtil,
-    private val prefs: UserPreferences
+    private val prefs: UserPreferences,
+    private val ingestSender: IngestSender
 ) {
     // Evita consultar Room en cada punto de GPS: solo hay que resolver algo
     // si de verdad se encoló un evento. null = desconocido (primer uso tras
@@ -206,7 +206,9 @@ class EventRepository @Inject constructor(
             SyncScheduler.enqueueSyncNow(context, urgent = true)
             // Si otro envío tiene el candado, no se espera acá (este camino
             // lo llama el servicio por cada fix): el trabajo único lo cubre.
-            if (networkUtil.isOnline() && !syncMutex.isLocked) syncPending(identity)
+            if (identity.deviceActivated) {
+                if (networkUtil.isOnline()) ingestSender.requestSend()
+            } else if (networkUtil.isOnline() && !syncMutex.isLocked) syncPending(identity)
         }
     }
 
@@ -239,7 +241,7 @@ class EventRepository @Inject constructor(
 
     private suspend fun syncBatch(identity: UserIdentity): Int {
         if (!identity.canSync) return 0
-        if (identity.deviceActivated) return syncBatchToIngest()
+        if (identity.deviceActivated) return ingestSender.sendAll()
         val pending = dao.getUnsynced(30)
         if (pending.isEmpty()) return 0
 
@@ -304,6 +306,9 @@ class EventRepository @Inject constructor(
     fun getRecent(): Flow<List<EventEntity>> = dao.getRecent()
     fun getUnsyncedCount(): Flow<Int> = dao.getUnsyncedCount()
 
+    /** SOS sin enviar. */
+    fun observeUnsentSosCount(): Flow<Int> = dao.observeUnsentSosCount()
+
     /**
      * true si el evento quedó enviado. Toma el mismo candado que la
      * sincronización, para que el trabajo único agendado antes de este envío
@@ -315,6 +320,7 @@ class EventRepository @Inject constructor(
      *   lento con mala señal.
      */
     private suspend fun tryImmediateSend(identity: UserIdentity, entity: EventEntity): Boolean {
+        if (identity.deviceActivated) return sendOne(identity, entity)
         if (syncMutex.tryLock()) {
             try {
                 return sendOne(identity, entity)
@@ -326,84 +332,18 @@ class EventRepository @Inject constructor(
     }
 
     /**
-     * 1.3.0, servidor propio: los eventos van a `POST /ingest` con su
-     * `eventID` ([IngestMapper.EVENT_IDS]). Los que todavía no tienen número
-     * quedan en Room sin enviarse. Sin assetID no se manda nada.
-     * 401/403 como en la API anterior; 400 no descarta: se prueba de a uno
-     * para que un evento inválido no frene a un SOS del mismo lote, y los
-     * rechazados quedan para el próximo ciclo.
+     * 1.3.0, servidor propio: el evento sale con todo lo pendiente, en un lote
+     * ([IngestSender]). Un SOS con otro envío en curso sale solo, sin esperar.
      */
-    private suspend fun syncBatchToIngest(): Int {
-        val asset = prefs.assetId()?.toLongOrNull() ?: return 0
-        dao.purgeSynced(System.currentTimeMillis() - 7 * 86_400_000L)
-        val batch = dao.getUnsynced(30).filter { IngestMapper.eventId(it.type) != null }
-        if (batch.isEmpty()) return 0
-        val bat = BatteryUtil.getLevel(context).takeIf { it >= 0 }
-        val response = api.ingestPoints(batch.map { it.toIngest(asset, bat) })
-        if (response.isSuccessful) {
-            noteDeliverySuccess(batch)
-            dao.markSynced(batch.map { it.id })
-            return batch.size
-        }
-        val code = response.code()
-        response.errorBody()?.close()
-        when (code) {
-            403 -> { prefs.setEventSyncAuthFailed(true); throw AccessRevokedException() }
-            401 -> { prefs.setEventSyncAuthFailed(true); throw IllegalStateException("Sync de eventos falló con HTTP 401") }
-            400 -> {
-                var sent = 0
-                for (event in batch) {
-                    val r = api.ingestPoints(listOf(event.toIngest(asset, bat)))
-                    r.errorBody()?.close()
-                    if (r.isSuccessful) {
-                        noteDeliverySuccess(listOf(event))
-                        dao.markSynced(listOf(event.id))
-                        sent++
-                    } else if (r.code() != 400) {
-                        throw IllegalStateException("Sync de eventos falló con HTTP ${r.code()}")
-                    }
-                }
-                android.util.Log.e("EventRepository", "/ingest rechazó con 400 ${batch.size - sent} de ${batch.size} eventos: quedan en Room")
-                throw IllegalStateException("Sync de eventos: ${batch.size - sent} rechazados con HTTP 400")
-            }
-            else -> throw IllegalStateException("Sync de eventos falló con HTTP $code")
-        }
-    }
-
-    private fun EventEntity.toIngest(asset: Long, bat: Int?) = IngestMapper.event(
-        assetId = asset,
-        eventId = IngestMapper.eventId(type) ?: IngestMapper.EVENT_POSITION,
-        timeMs = timestamp,
-        latitude = latitude,
-        longitude = longitude,
-        batteryPct = bat
-    )
-
     private suspend fun sendOne(identity: UserIdentity, entity: EventEntity): Boolean {
-        if (identity.deviceActivated) return sendOneToIngest(entity)
-        return sendOneLegacy(identity, entity)
+        if (!identity.deviceActivated) return sendOneLegacy(identity, entity)
+        // El SOS sale primero y solo (un pedido chico); el resto de la cola
+        // va después, en segundo plano. Otro evento sale con la cola, sin
+        // frenar a quien lo creó (el ciclo del GPS, la pantalla).
+        val sent = entity.type == EventType.SOS.code && ingestSender.sendEventUrgent(entity)
+        ingestSender.requestSend()
+        return sent
     }
-
-    private suspend fun sendOneToIngest(entity: EventEntity): Boolean =
-        try {
-            val asset = prefs.assetId()?.toLongOrNull()
-            if (asset == null || IngestMapper.eventId(entity.type) == null) {
-                false
-            } else {
-                val bat = BatteryUtil.getLevel(context).takeIf { it >= 0 }
-                val resp = api.ingestPoints(listOf(entity.toIngest(asset, bat)))
-                resp.errorBody()?.close()
-                if (resp.isSuccessful) {
-                    noteDeliverySuccess(listOf(entity))
-                    dao.markSynced(listOf(entity.id))
-                }
-                resp.isSuccessful
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false // lo reintenta la sincronización
-        }
 
     private suspend fun sendOneLegacy(identity: UserIdentity, entity: EventEntity): Boolean =
         try {
@@ -420,46 +360,8 @@ class EventRepository @Inject constructor(
             false // lo reintenta la sincronización
         }
 
-    /**
-     * P-34: con un envío exitoso (2xx), borra la marca de clave rechazada y
-     * anota una entrega atrasada. Corre justo antes de marcar los eventos
-     * como enviados y nunca lanza: si falla, el envío sigue contando como
-     * exitoso y los eventos se marcan igual.
-     */
-    private suspend fun noteDeliverySuccess(sent: List<EventEntity>) {
-        try {
-            prefs.setEventSyncAuthFailed(false)
-            noteLateDelivery(sent)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.w("EventRepository", "No se pudo anotar el estado del envío (P-34)", e)
-        }
-    }
-
-    /**
-     * P-34: marca la entrega atrasada que prueba que el sistema cerró la app
-     * con algo pendiente. Se marca solo si, a la vez:
-     * - un evento enviado se creó antes de que arrancara este proceso y tiene
-     *   más de [UNSENT_STUCK_MS];
-     * - el proceso tiene menos de [LATE_DELIVERY_PROCESS_WINDOW_MS]: el envío
-     *   salió apenas arrancó, no cuando volvió la red más tarde;
-     * - la app está en pantalla: la abrió el conductor. Si el proceso lo
-     *   arrancó el sistema en segundo plano (WorkManager con el inicio
-     *   automático activo, o el servicio reiniciado), el ajuste funciona.
-     */
-    private suspend fun noteLateDelivery(sent: List<EventEntity>) {
-        val now = System.currentTimeMillis()
-        val processAgeMs = android.os.SystemClock.elapsedRealtime() -
-            android.os.Process.getStartElapsedRealtime()
-        if (processAgeMs > LATE_DELIVERY_PROCESS_WINDOW_MS) return
-        val processStartedAt = now - processAgeMs
-        if (sent.none { it.timestamp < processStartedAt && now - it.timestamp > UNSENT_STUCK_MS }) return
-        val info = android.app.ActivityManager.RunningAppProcessInfo()
-        android.app.ActivityManager.getMyMemoryState(info)
-        if (info.importance > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return
-        prefs.setLateDeliveryAt(now)
-    }
+    private suspend fun noteDeliverySuccess(sent: List<EventEntity>) =
+        DeliveryNotes.onDelivered(prefs, sent)
 
     /** La API respondió 403 al sincronizar: la clave fue revocada. */
     class AccessRevokedException : IllegalStateException("Clave revocada (HTTP 403)")

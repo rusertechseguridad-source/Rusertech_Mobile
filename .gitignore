@@ -23,3 +23,8 @@ keystore.properties
 *.jks
 *.keystore
 .idea/
+
+# Variables de entorno locales (nunca al repo)
+.env*
+# Copias de la base del teléfono (llevan DNI, patente y recorrido)
+rusertech_db*

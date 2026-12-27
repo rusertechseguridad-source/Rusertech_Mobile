@@ -182,6 +182,43 @@ implemente `/code`. ⚠️ de seguridad aceptado (Gustavo delegó la decisión
 técnica): los APK con este modo no se guardan en `versiones/` y no salen del
 teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
 
+### Envío y borrado en el servidor propio (1.3.0, Gustavo, 15 a 26/12/2026)
+
+- **Siempre en lote**, sea 1 registro o cientos: posiciones y eventos juntos,
+  por hora. Los SOS salen primero, en su propio lote, para que nada los trabe.
+  Cada foto va en su propio pedido y con su propio candado: no frena a lo demás.
+- **Foto en base64 dentro de `/ingest`**, campo `photo`; sin foto el campo no
+  va. Con el 200 y `received` ≥ 1 se borra la imagen; queda "Subida" en la
+  lista hasta cerrar el recorrido.
+- **Posiciones y eventos** no se borran con el 200: quedan para el mapa y las
+  métricas hasta cerrar el recorrido.
+- **Reintento** cada 15 s si el servidor no contesta y hay red. Si no toma
+  un lote, se parte hasta aislar el registro que falla y el resto sale; lo
+  rechazado nunca se descarta: espera 10 minutos (un SOS, 1).
+- **Velocidad y rumbo de un evento:** los de la posición GPS más cercana
+  (hasta 60 s).
+- **Batería en negativo** (0 a -100), confirmado otra vez el 26/12.
+- **Sin compatibilidad con la API de Vercel** desde esta versión: quedó
+  funcionando en las versiones anteriores.
+- **Métricas & Verificaciones:** todo sale del teléfono, sin consultar al
+  servidor. El medidor de datos cuenta toda la app.
+- **Custodia:** el SOS es silencioso; no aparece en el historial de eventos,
+  en las métricas ni en el mapa (lo que se ve o se comparte no lo delata).
+
+Aprobado el 26/12 para el cambio siguiente (Room v8, todavía sin hacer):
+
+- Tres tablas: `events` (cola temporal, igual a la de Matías), `config` y la
+  interna para mapa, métricas e historial. Con el 200 se borra de `events`; en
+  la interna queda hasta cerrar el recorrido o 24 h.
+- `posAge`: segundos desde la última posición, con tope en 255; sin ninguna
+  posición, 255. Viaja en `/ingest` junto con `message` (notas y detalle)
+  cuando Matías los agregue.
+- Nunca más de 30 s sin un registro, haya o no GPS. En movimiento, como hasta
+  ahora. Con el teléfono dormido por Android los 30 s pueden estirarse: no se
+  usa un wakelock permanente.
+- Sin ninguna posición, el registro sale sin `lat`/`lon`.
+- `config` guarda `activationID`, `assetID` y el token cifrados.
+
 ### Configuración operativa remota
 
 - Llega opcional en el login (`config`, 7 campos; contrato y rangos en

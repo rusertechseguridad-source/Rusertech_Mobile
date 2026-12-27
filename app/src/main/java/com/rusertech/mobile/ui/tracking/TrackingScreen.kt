@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,6 +68,7 @@ fun TrackingScreen(
     onNavigateToEvents: () -> Unit,
     onNavigateToAttachments: () -> Unit,  // Sección 29
     onNavigateToMap: () -> Unit,
+    onNavigateToMetrics: () -> Unit,
     onNavigateToCreateTrip: () -> Unit,  // B7: cambiar de modo sin desloguear
     viewModel: TrackingViewModel = hiltViewModel()
 ) {
@@ -924,20 +926,29 @@ fun TrackingScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = onNavigateToAttachments, modifier = Modifier.weight(1f).height(48.dp),
                 shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, SurfaceBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)) {
-                Icon(Icons.Default.PhotoCamera, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                Text("Fotos de carga", fontSize = 13.sp)
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Icon(Icons.Default.PhotoCamera, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                Text("Fotos de carga", fontSize = 13.sp, lineHeight = 15.sp, maxLines = 2)
             }
-            // B7: cambiar de modo sin desloguear — desde Tracking Libre se
-            // puede generar un viaje directamente (el camino inverso es
-            // Finalizar Viaje, que ya vuelve a la selección de modo).
-            // 1.2.0: el viaje lo define el código del operador; no se cambia de modo acá.
-            if (activeTrip == null && !deviceMode) {
-                OutlinedButton(onClick = onNavigateToCreateTrip, modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TechGlowCyan)) {
-                    Text("Generar Viaje", fontSize = 13.sp, fontWeight = FontWeight.W600)
-                }
+            OutlinedButton(onClick = onNavigateToMetrics, modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, SurfaceBorder),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Icon(Icons.Default.Insights, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                Text("Métricas & Verificaciones", fontSize = 13.sp, lineHeight = 15.sp, maxLines = 2)
+            }
+        }
+        // B7: cambiar de modo sin desloguear — desde Tracking Libre se
+        // puede generar un viaje directamente (el camino inverso es
+        // Finalizar Viaje, que ya vuelve a la selección de modo).
+        // 1.2.0: el viaje lo define el código del operador; no se cambia de modo acá.
+        if (activeTrip == null && !deviceMode) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onNavigateToCreateTrip, modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha = 0.6f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TechGlowCyan)) {
+                Text("Generar Viaje", fontSize = 13.sp, fontWeight = FontWeight.W600)
             }
         }
         Spacer(Modifier.height(10.dp))

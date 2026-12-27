@@ -42,7 +42,8 @@ class AttachmentRepository @Inject constructor(
     private val dao: AttachmentDao,
     private val locationDao: LocationDao,
     private val api: AttachmentApi,
-    private val networkUtil: NetworkUtil
+    private val networkUtil: NetworkUtil,
+    private val ingestSender: IngestSender
 ) {
     private val storageDir: File
         get() = File(context.filesDir, "cargo_photos").apply { mkdirs() }
@@ -94,7 +95,10 @@ class AttachmentRepository @Inject constructor(
         val id = dao.insert(entity)
 
         if (networkUtil.isOnline() && identity.canSync) {
-            tryUpload(identity, entity.copy(id = id))
+            // 1.3.0: la foto sale en el lote de `/ingest` (campo `photo`) y
+            // se borra del teléfono con el 200.
+            if (identity.deviceActivated) ingestSender.requestSend()
+            else tryUpload(identity, entity.copy(id = id))
         }
         true
     }
@@ -111,13 +115,14 @@ class AttachmentRepository @Inject constructor(
     /** Llamado por AttachmentSyncWorker — sube de a una (multipart no soporta batch). */
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
         if (!identity.canSync) return@runCatching 0
+        if (identity.deviceActivated) return@runCatching ingestSender.sendAll()
         val pending = dao.getUnuploaded(10)
         var uploaded = 0
         for (attachment in pending) {
             if (tryUpload(identity, attachment)) uploaded++
         }
         uploaded
-    }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
     fun getRecent(): Flow<List<AttachmentEntity>> = dao.getRecent()
     fun getPendingCount(): Flow<Int> = dao.getPendingCount()

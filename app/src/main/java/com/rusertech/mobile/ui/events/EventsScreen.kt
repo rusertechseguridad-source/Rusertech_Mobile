@@ -151,7 +151,7 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
                 Text(feedback ?: "", Modifier.fillMaxWidth().padding(12.dp), SuccessGreen, 14.sp, textAlign = TextAlign.Center)
             }
         }
-        if (pendingCount > 0) Text("$pendingCount eventos pendientes", fontSize = 12.sp, color = WarningAmber)
+        if (pendingCount > 0) Text(if (pendingCount == 1) "1 evento pendiente" else "$pendingCount eventos pendientes", fontSize = 12.sp, color = WarningAmber)
         // Historial
         Card(Modifier.fillMaxWidth().weight(1f), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
             shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, SurfaceBorder)) {

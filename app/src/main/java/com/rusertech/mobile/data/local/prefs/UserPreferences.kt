@@ -98,6 +98,13 @@ class UserPreferences @Inject constructor(
         val DRIVER_PROFILE = stringPreferencesKey("driver_profile")
         /** Momento en que se guardó la foto del conductor (refresca la pantalla). */
         val DRIVER_PHOTO_AT = androidx.datastore.preferences.core.longPreferencesKey("driver_photo_at")
+        /** Último 200 de `/ingest` (métricas). */
+        val LAST_INGEST_OK_AT = androidx.datastore.preferences.core.longPreferencesKey("last_ingest_ok_at")
+        /** Medidor de datos: última lectura del contador del sistema y acumulados. */
+        val DATA_LAST_RAW = androidx.datastore.preferences.core.longPreferencesKey("data_last_raw")
+        val DATA_TOTAL = androidx.datastore.preferences.core.longPreferencesKey("data_total")
+        val DATA_RUN_KEY = stringPreferencesKey("data_run_key")
+        val DATA_RUN = androidx.datastore.preferences.core.longPreferencesKey("data_run")
     }
 
     companion object {
@@ -503,6 +510,48 @@ class UserPreferences @Inject constructor(
     suspend fun setLateDeliveryAt(at: Long?) {
         context.dataStore.edit {
             if (at != null) it[Keys.LATE_DELIVERY_AT] = at else it.remove(Keys.LATE_DELIVERY_AT)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Métricas: último envío y datos consumidos
+    // ------------------------------------------------------------------
+
+    val lastIngestOkAt: Flow<Long?> = context.dataStore.data.map { it[Keys.LAST_INGEST_OK_AT] }
+
+    suspend fun setLastIngestOkAt(at: Long) {
+        context.dataStore.edit { it[Keys.LAST_INGEST_OK_AT] = at }
+    }
+
+    /** Bytes acumulados: (total desde la instalación, del recorrido [runKey]). */
+    val dataUsage: Flow<Pair<Long, Long>> = context.dataStore.data.map {
+        (it[Keys.DATA_TOTAL] ?: 0L) to (it[Keys.DATA_RUN] ?: 0L)
+    }
+
+    /**
+     * Suma al medidor lo que el contador del sistema avanzó desde la última
+     * lectura ([raw], bytes de la app desde el arranque del teléfono). Si el
+     * contador bajó, el teléfono se reinició: cuenta desde cero. El
+     * acumulado del recorrido vuelve a cero cuando cambia [runKey].
+     */
+    suspend fun addDataUsage(raw: Long, runKey: String) {
+        val current = context.dataStore.data.first()
+        if (current[Keys.DATA_LAST_RAW] == raw && current[Keys.DATA_RUN_KEY] == runKey) return
+        context.dataStore.edit { p ->
+            val last = p[Keys.DATA_LAST_RAW]
+            val delta = when {
+                last == null -> 0L
+                raw >= last -> raw - last
+                else -> raw
+            }
+            p[Keys.DATA_LAST_RAW] = raw
+            p[Keys.DATA_TOTAL] = (p[Keys.DATA_TOTAL] ?: 0L) + delta
+            if (p[Keys.DATA_RUN_KEY] != runKey) {
+                p[Keys.DATA_RUN_KEY] = runKey
+                p[Keys.DATA_RUN] = delta
+            } else {
+                p[Keys.DATA_RUN] = (p[Keys.DATA_RUN] ?: 0L) + delta
+            }
         }
     }
 

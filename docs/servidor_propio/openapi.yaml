@@ -9,8 +9,9 @@ info:
     Vercel para la app 1.3.0; la 1.2.0 sigue documentada en `docs/openapi.yaml`.
 
     **Solo figuran los métodos que ya responden en producción** (verificados desde el teléfono el
-    08/12/2026). Los que la app todavía necesita (código por viaje, puntos, eventos, SOS, fotos,
-    cierre) se agregan acá cuando el servidor los tenga: ver "Métodos que faltan".
+    08/12/2026; `/ingest`, 13/12/2026). Los que la app todavía necesita (código por viaje, viaje y
+    cierre) se agregan acá cuando el servidor los tenga: ver "Métodos que faltan". Posiciones,
+    eventos, SOS y fotos van todos por `/ingest`: no hacen falta métodos aparte.
 
     La app es agnóstica al servidor: la URL base está en `app/build.gradle.kts`
     (`BACKEND_BASE_URL`), las rutas en las interfaces de `data/remote/api/` y la lectura de las
@@ -54,7 +55,6 @@ info:
     | Crear un viaje | `POST /trip` | `POST /api/v1/trips` |
     | Viaje en curso de una patente | `GET /trip/active?plate=` | `GET /api/v1/trips/active` |
     | Finalizar un viaje | `POST /trip/{id}/end` | `POST /api/v1/trips/{tripId}/complete` |
-    | Foto de carga | `POST /photo` (multipart) | `POST /api/v1/trips/attachments` |
 
     Los cuerpos y las respuestas son los de la API anterior (`docs/openapi.yaml`) hasta que el
     servidor defina los suyos. Si el servidor implementa estas rutas cortas, la app funciona sin
@@ -168,17 +168,24 @@ paths:
     post:
       tags: [Ingesta]
       operationId: ingest
-      summary: Subir posiciones y eventos
+      summary: Subir posiciones, eventos y fotos
       description: |
         Swagger del servidor publicado el 10/12/2026 (`https://gps.rusertech.com:20779/docs/`).
         Lista de registros, mínimo 1, con el token de `/auth`. Método de la app:
         `TrackingApi.ingestPoints`, armado en `IngestMapper` (`data/remote/api/IngestPoint.kt`).
 
-        La app manda lotes de hasta 50 posiciones guardadas en Room, en orden de hora, más un envío
-        inmediato de cada posición nueva si hay señal. Solo con el teléfono activado y el `assetID`
-        guardado; si no, las posiciones esperan en Room.
+        Siempre en lote (decisión de Gustavo, 15/12/2026): eventos y posiciones pendientes salen
+        juntos en una lista, sea 1 registro o cientos, ordenada por hora (topes por pedido: 500
+        posiciones y 200 eventos; con más pendiente, el siguiente lote sale enseguida). Cada foto sale
+        después, en su propia lista de 1 registro, para que un SOS nunca espere detrás de varios MB.
+        Los SOS salen siempre primero, en su propio lote. Cada posición, evento o foto nueva dispara un envío de todo
+        lo pendiente si hay señal. Solo con
+        el teléfono activado y el `assetID` guardado; si no, todo espera en el teléfono. Dentro del
+        teléfono cada registro tiene un id propio para marcar o borrar lo confirmado; ese id no se
+        envía.
 
-        - `datetime`: hora del fix GPS en UTC, sin milisegundos.
+        - `datetime`: UTC, sin milisegundos. En una posición, la hora del fix GPS; en un evento o una
+          foto, cuándo ocurrió; en un latido, cuándo se emitió.
         - `eventID`: entero (como en el Swagger del servidor), con la tabla que propuso Rusertech el
           10/12/2026:
 
@@ -195,11 +202,16 @@ paths:
           | 8 | Destino intermedio |
           | 9 | Reanudación del viaje |
           | 10 | Batería baja |
-          | 11 | Latido: sigo activo sin GPS nuevo (última posición conocida, hora del envío) |
+          | 11 | Latido: sigo activo sin GPS nuevo (última posición conocida, hora en que se emitió) |
+          | 16 | Foto: inicio de carga |
+          | 17 | Foto: entrega de carga |
+          | 18 | Foto: incidente |
+          | 19 | Foto: otra |
 
           Reservados para custodia: 12 coacción, 13 sin respuesta, 14 check-in, 15 silencio. Un
           número asignado no cambia de significado.
-        - Eventos: la posición donde ocurrieron, sin `speed` ni `course`, con la batería al enviar.
+        - Eventos: la posición donde ocurrieron y la batería al enviar; `speed` y `course` de la
+          posición GPS más cercana en el tiempo (hasta 60 s). Sin una cercana, no se mandan.
           Las notas y el detalle del evento (categoría del incidente, lugar de la parada) todavía
           no tienen campo (P-84).
         - `lat`/`lon`: redondeados a 5 decimales (~1 m).
@@ -207,12 +219,21 @@ paths:
           rumbo (el teléfono quieto, por ejemplo).
         - `assetID`: entero, el del 201 de `/activate` (12/12/2026; antes era `asset` texto).
         - `bat`: % en negativo, 0 a -100 (confirmado el 12/12/2026). No se manda si no se conoce.
+        - `photo`: solo en los registros de foto (16 a 19), JPEG en base64 (hasta 1280 px de lado,
+          ~500 KB; ~700 KB en base64), con la hora y la posición de la toma y la batería al enviar
+          (si la toma no tuvo posición, la última guardada en el teléfono). Sin foto, el campo no se
+          manda. El servidor tiene que aceptar pedidos de al menos 1 MB.
         - Campos opcionales sin valor: no se mandan (no van como `null`).
 
-        Respuestas: 200 = posiciones guardadas (se marcan enviadas). 400 = formato rechazado: la app
-        **no las descarta** (mientras el contrato se ajusta, descartarlas perdería el recorrido) y
-        reintenta en el próximo ciclo. 401 = token vencido o inválido: la app pide uno nuevo.
-        Cualquier otro código o sin red: reintenta. Verificado el 10/12/2026 desde la PC: sin token
+        Respuestas: 200 = recibido: posiciones y eventos se marcan enviados (las posiciones se borran
+        del teléfono al cerrar el recorrido; los eventos, a los 7 días). En una foto, el 200 con
+        `received` ≥ 1 borra el archivo del teléfono. 400, 413, 422 o 500 = no tomado: la app
+        parte el lote a la mitad hasta aislar el registro que falla y manda el resto; **no
+        descarta** los rechazados y los vuelve a probar a los 10 minutos (un SOS, al minuto). 401 = token vencido o inválido: la app pide uno nuevo. **403 =
+        acceso dado de baja: la app detiene el seguimiento; no usarlo para ningún otro error.** Timeout o
+        corte de conexión con red: reintenta cada 15 s (hasta 40 veces). Una foto que falla (413 por
+        tamaño, 5xx, timeout) espera 1 minuto, después el doble, hasta 1 hora. Cualquier otro código
+        o sin red: reintenta en el próximo ciclo. Verificado el 10/12/2026 desde la PC: sin token
         y con una lista vacía responde 400 (valida el cuerpo antes que el token).
       security:
         - bearer: []
@@ -257,9 +278,11 @@ paths:
               example:
                 received: 2
         '400':
-          description: Cuerpo inválido. La app conserva las posiciones y reintenta.
+          description: Cuerpo inválido. La app aísla el registro inválido partiendo el lote, manda el resto y conserva el rechazado (lo repite a los 10 minutos).
         '401':
           description: Token inválido o vencido. La app pide uno nuevo con `/auth`.
+        '403':
+          description: Acceso dado de baja por el operador. La app detiene el seguimiento. No usarlo para otro error.
 components:
   securitySchemes:
     bearer:
@@ -311,7 +334,7 @@ components:
         datetime:
           type: string
           format: date-time
-          description: Hora del fix GPS, UTC, ISO 8601 sin milisegundos (`2026-12-09T23:48:55Z`).
+          description: UTC, ISO 8601 sin milisegundos (`2026-12-09T23:48:55Z`). Hora del fix GPS; en un evento o foto, cuándo ocurrió; en un latido, cuándo se emitió.
         eventID:
           type: integer
           minimum: 0
@@ -329,17 +352,21 @@ components:
         speed:
           type: integer
           minimum: 0
-          description: Velocidad en km/h. No va en los eventos.
+          description: Velocidad en km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va.
         course:
           type: integer
           minimum: 0
           maximum: 359
-          description: Rumbo en grados (0 si el GPS no lo da). No va en los eventos.
+          description: Rumbo en grados (0 si el GPS no lo da). En un evento, igual que `speed`.
         bat:
           type: integer
           minimum: -100
           maximum: 0
           description: Batería en %, en negativo (0 a -100), confirmado el 12/12/2026 aunque el Swagger del servidor diga 0 a 100. No se manda si no se conoce.
+        photo:
+          type: string
+          contentEncoding: base64
+          description: Foto JPEG en base64, solo en los registros de foto (eventID 16 a 19). Sin foto, el campo no se manda (15/12/2026).
     AuthResponse:
       type: object
       description: |

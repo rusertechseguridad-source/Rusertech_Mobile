@@ -121,13 +121,22 @@ Respuesta 200 que la app entiende (nombres en español o en inglés; solo
 
 Los demás pedidos llevan `Authorization: Bearer <token>`.
 
-## `POST /ingest` (posiciones)
+## `POST /ingest` (posiciones, eventos y fotos)
 
 Publicado por Matías el 10/12/2026 en `https://gps.rusertech.com:20779/docs/`.
 Lista de posiciones y eventos con el Bearer: `assetID` (entero, el de `/activate`), `datetime`
 (UTC, sin milisegundos), `eventID` (entero), `lat`/`lon` (5 decimales),
-`speed` (km/h, entero), `course` (grados) y `bat`. Responde 200
-`{"received": n}`. Detalle en `servidor_propio/openapi.yaml`.
+`speed` (km/h, entero), `course` (grados), `bat` y, solo en las fotos, `photo`
+(JPEG en base64; sin foto el campo no va). Responde 200 `{"received": n}`.
+Detalle en `servidor_propio/openapi.yaml`.
+
+Desde el 15/12/2026 todo sale en lote: eventos y posiciones juntos, ordenados
+por hora; los SOS, siempre primero y en su propio lote; cada foto después, en
+su propia lista de 1 registro (un SOS nunca espera detrás de una foto). Un 403
+detiene el seguimiento: solo para un acceso dado de baja. Con el 200, el archivo de la foto se borra del
+teléfono; las posiciones quedan para el mapa y las métricas hasta que se
+cierra el recorrido y los eventos, 7 días. El servidor tiene que aceptar
+pedidos de al menos 1 MB (una foto pesa hasta ~700 KB en base64).
 
 ### Números de `eventID` (propuestos por Rusertech el 10/12/2026)
 
@@ -144,7 +153,11 @@ Lista de posiciones y eventos con el Bearer: `assetID` (entero, el de `/activate
 | 8 | Destino intermedio | `MOB_WAYPOINT` |
 | 9 | Reanudación del viaje | `MOB_RESUME` |
 | 10 | Batería baja | `MOB_LOWBAT` |
-| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora del envío | (heartbeat) |
+| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora en que se emitió | (heartbeat) |
+| 16 | Foto: inicio de carga (`photo` en base64) | foto `CARGO_START` |
+| 17 | Foto: entrega de carga | foto `CARGO_END` |
+| 18 | Foto: incidente | foto `INCIDENT` |
+| 19 | Foto: otra | foto `OTHER` |
 
 Reservados para custodia (todavía no los manda la app): 12 coacción, 13 sin
 respuesta, 14 check-in, 15 silencio. Un número asignado no cambia nunca de
@@ -185,9 +198,9 @@ teléfono, hace falta el token real: decisión de Gustavo (P-84).
   Hoy la app guarda los puntos y eventos con el DNI vacío.
 - **`zh`:** ¿huso horario? La app manda las horas en UTC.
 - **409:** confirmar que es "código ya usado".
-- **Resto de los métodos** (código por viaje, puntos, eventos, SOS, fotos,
-  cierre): la app ya los llama con rutas cortas propuestas al servidor
-  (`code`, `code/active`, `code/{id}/close`, `point`, `points`, `trip`,
-  `trip/active`, `trip/{id}/end`, `photo`; todas en
-  `data/remote/api/Routes.kt`). Hoy responden 404: hasta que existan, el
+- **Resto de los métodos** (código por viaje, viaje y cierre): la app ya los
+  llama con rutas cortas propuestas al servidor (`code`, `code/active`,
+  `code/{id}/close`, `trip`, `trip/active`, `trip/{id}/end`; todas en
+  `data/remote/api/Routes.kt`). Posiciones, eventos, SOS y fotos van por
+  `/ingest`. Hoy responden 404: hasta que existan, el
   teléfono llega al menú pero no puede canjear un código de viaje.

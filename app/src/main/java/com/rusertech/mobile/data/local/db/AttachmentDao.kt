@@ -14,6 +14,22 @@ interface AttachmentDao {
     @Query("SELECT * FROM pending_attachments WHERE isUploaded = 0 ORDER BY timestamp ASC LIMIT :limit")
     suspend fun getUnuploaded(limit: Int = 10): List<AttachmentEntity>
 
+    /** Como [getUnuploaded], salteando las que el servidor rechazó en este ciclo. */
+    @Query("SELECT * FROM pending_attachments WHERE isUploaded = 0 AND id NOT IN (:skip) ORDER BY timestamp ASC LIMIT :limit")
+    suspend fun getUnuploadedExcept(skip: List<Long>, limit: Int): List<AttachmentEntity>
+
+    /** Fila sin archivo (no se puede enviar nunca): se borra. */
+    @Query("DELETE FROM pending_attachments WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    /**
+     * Borra las fotos ya entregadas (sin archivo) que no son del recorrido en
+     * curso ([current] = id de la autorización abierta; null = todas). Las del
+     * recorrido en curso quedan en la lista de "Fotos de carga" como subidas.
+     */
+    @Query("DELETE FROM pending_attachments WHERE isUploaded = 1 AND (:current IS NULL OR authorizationId IS NULL OR authorizationId != :current)")
+    suspend fun purgeUploadedOutside(current: String?)
+
     @Query("UPDATE pending_attachments SET isUploaded = 1, remoteUrl = :url WHERE id = :id")
     suspend fun markUploaded(id: Long, url: String)
 

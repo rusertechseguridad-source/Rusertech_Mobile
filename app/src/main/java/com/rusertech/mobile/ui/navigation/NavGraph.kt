@@ -90,11 +90,13 @@ fun RusertechNavHost(navController: NavHostController = rememberNavController())
                 onNavigateToEvents = { navController.navigate("events") },
                 onNavigateToAttachments = { navController.navigate("attachments") },
                 onNavigateToMap = { navController.navigate("map") },
+                onNavigateToMetrics = { navController.navigate("metrics") },
                 onNavigateToCreateTrip = { navController.navigate("create_trip") }
             )
         }
         composable("events") { EventsScreen(onBack = { navController.popBackStack() }) }
         composable("attachments") { AttachmentsScreen(onBack = { navController.popBackStack() }) }
+        composable("metrics") { com.rusertech.mobile.ui.metrics.MetricsScreen(onBack = { navController.popBackStack() }) }
         composable("map") { com.rusertech.mobile.ui.map.MapScreen(onBack = { navController.popBackStack() }) }
     }
 }
