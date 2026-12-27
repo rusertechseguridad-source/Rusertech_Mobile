@@ -175,8 +175,8 @@ paths:
         `TrackingApi.ingestPoints`, armado en `IngestMapper` (`data/remote/api/IngestPoint.kt`).
 
         Siempre en lote (decisión de Gustavo, 15/12/2026): eventos y posiciones pendientes salen
-        juntos en una lista, sea 1 registro o cientos, ordenada por hora (topes por pedido: 500
-        posiciones y 200 eventos; con más pendiente, el siguiente lote sale enseguida). Cada foto sale
+        juntos en una lista, sea 1 registro o cientos, ordenada por hora (hasta 500 registros
+        por pedido, 25 en el primero después de una falla; con más pendiente, el siguiente lote sale enseguida). Cada foto sale
         después, en su propia lista de 1 registro, para que un SOS nunca espere detrás de varios MB.
         Los SOS salen siempre primero, en su propio lote. Cada posición, evento o foto nueva dispara un envío de todo
         lo pendiente si hay señal. Solo con
@@ -210,28 +210,30 @@ paths:
 
           Reservados para custodia: 12 coacción, 13 sin respuesta, 14 check-in, 15 silencio. Un
           número asignado no cambia de significado.
-        - Eventos: la posición donde ocurrieron y la batería al enviar; `speed` y `course` de la
+        - Eventos: la posición y la batería del momento en que ocurrieron; `speed` y `course` de la
           posición GPS más cercana en el tiempo (hasta 60 s). Sin una cercana, no se mandan.
-          Las notas y el detalle del evento (categoría del incidente, lugar de la parada) todavía
-          no tienen campo (P-84).
+          Las notas y el detalle del evento (categoría del incidente, lugar de la parada) van a ir
+          en `message` cuando el servidor lo acepte.
+        - Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS (sin una
+          posición nueva, el latido 11). Con el teléfono dormido por Android puede estirarse.
         - `lat`/`lon`: redondeados a 5 decimales (~1 m).
         - `speed`: km/h, entero. `course`: grados, entero de 0 a 359; 0 también cuando el GPS no da
           rumbo (el teléfono quieto, por ejemplo).
         - `assetID`: entero, el del 201 de `/activate` (12/12/2026; antes era `asset` texto).
         - `bat`: % en negativo, 0 a -100 (confirmado el 12/12/2026). No se manda si no se conoce.
         - `photo`: solo en los registros de foto (16 a 19), JPEG en base64 (hasta 1280 px de lado,
-          ~500 KB; ~700 KB en base64), con la hora y la posición de la toma y la batería al enviar
-          (si la toma no tuvo posición, la última guardada en el teléfono). Sin foto, el campo no se
+          ~500 KB; ~700 KB en base64), con la hora, la posición y la batería de la toma
+          (si la toma no tuvo posición, la última guardada; sin ninguna, va sin `lat`/`lon`). Sin foto, el campo no se
           manda. El servidor tiene que aceptar pedidos de al menos 1 MB.
         - Campos opcionales sin valor: no se mandan (no van como `null`).
 
-        Respuestas: 200 = recibido: posiciones y eventos se marcan enviados (las posiciones se borran
-        del teléfono al cerrar el recorrido; los eventos, a los 7 días). En una foto, el 200 con
-        `received` ≥ 1 borra el archivo del teléfono. 400, 413, 422 o 500 = no tomado: la app
+        Respuestas: 200 = recibido: los registros salen de la cola del teléfono, que conserva una
+        copia para el mapa y las métricas hasta cerrar el recorrido o 24 h. En una foto, el 200 con
+        `received` ≥ 1 borra la imagen. 400, 413, 422 o 500 = no tomado: la app
         parte el lote a la mitad hasta aislar el registro que falla y manda el resto; **no
-        descarta** los rechazados y los vuelve a probar a los 10 minutos (un SOS, al minuto). 401 = token vencido o inválido: la app pide uno nuevo. **403 =
+        descarta** los rechazados y los vuelve a probar a los 10 minutos, después el doble, hasta 6 h (un SOS, al minuto y hasta 10 min). 401 = token vencido o inválido: la app pide uno nuevo. **403 =
         acceso dado de baja: la app detiene el seguimiento; no usarlo para ningún otro error.** Timeout o
-        corte de conexión con red: reintenta cada 15 s (hasta 40 veces). Una foto que falla (413 por
+        corte de conexión con red: reintenta cada 15 s mientras quede algo pendiente. Una foto que falla (413 por
         tamaño, 5xx, timeout) espera 1 minuto, después el doble, hasta 1 hora. Cualquier otro código
         o sin red: reintenta en el próximo ciclo. Verificado el 10/12/2026 desde la PC: sin token
         y con una lista vacía responde 400 (valida el cuerpo antes que el token).
@@ -278,7 +280,7 @@ paths:
               example:
                 received: 2
         '400':
-          description: Cuerpo inválido. La app aísla el registro inválido partiendo el lote, manda el resto y conserva el rechazado (lo repite a los 10 minutos).
+          description: Cuerpo inválido. La app aísla el registro inválido partiendo el lote, manda el resto y conserva el rechazado (lo repite a los 10 minutos, después más espaciado).
         '401':
           description: Token inválido o vencido. La app pide uno nuevo con `/auth`.
         '403':
@@ -326,7 +328,7 @@ components:
           description: base64 de `<fcmUser>:<activationID>`.
     IngestPoint:
       type: object
-      required: [assetID, datetime, eventID, lat, lon]
+      required: [assetID, datetime, eventID]
       properties:
         assetID:
           type: integer
@@ -343,12 +345,12 @@ components:
           type: number
           minimum: -90
           maximum: 90
-          description: Latitud, 5 decimales.
+          description: Latitud, 5 decimales. No va si el teléfono nunca tuvo una posición (a confirmar con el servidor, P-88).
         lon:
           type: number
           minimum: -180
           maximum: 180
-          description: Longitud, 5 decimales.
+          description: Longitud, 5 decimales. Igual que `lat`.
         speed:
           type: integer
           minimum: 0
@@ -367,6 +369,14 @@ components:
           type: string
           contentEncoding: base64
           description: Foto JPEG en base64, solo en los registros de foto (eventID 16 a 19). Sin foto, el campo no se manda (15/12/2026).
+        posAge:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: "**Próximamente** (la app lo manda cuando el servidor confirme que lo acepta). Segundos desde la última posición: 0 = posición nueva; 255 = 255 s o más, o nunca hubo una."
+        message:
+          type: string
+          description: "**Próximamente**, igual que `posAge`. Detalle y nota del evento o de la foto. Sin texto, el campo no se manda."
     AuthResponse:
       type: object
       description: |

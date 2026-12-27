@@ -1,14 +1,51 @@
 # Base local del teléfono (Room / SQLite)
 
 Archivo `rusertech_db` en el almacenamiento privado de la app (solo la app lo
-lee). Room, versión 7 del esquema. Tres tablas, todas colas: lo que se guarda
-sale al servidor por `/ingest` y se borra según la regla de cada tabla.
+lee). Room, versión 8 del esquema (26/12/2026, diseño acordado con Matías).
 
-Las horas son milisegundos UTC (epoch). Cada fila tiene un `id` propio
-(autoincremental): ordena y marca lo enviado dentro del teléfono; **no se manda
-al servidor**.
+| Tabla | Para qué | Cuándo se borra |
+|---|---|---|
+| `events` | Cola de envío: un registro por fila, como sale por `/ingest` | Cada fila, con su 200 |
+| `config` | Datos y constantes de la app | Al dar de baja el teléfono |
+| `pending_locations`, `tracking_events`, `pending_attachments` | Internas: mapa, métricas e historial | Lo enviado, al cerrar el recorrido o a las 24 h |
 
-## `pending_locations` — posiciones
+Cada registro se guarda a la vez en `events` y en su tabla interna (una sola
+transacción). Lo que falta enviar no se borra nunca.
+
+## `events` — cola de envío
+
+| Columna | Tipo | Qué es |
+|---|---|---|
+| `id` | entero | Autoincremental. No se manda al servidor |
+| `epoch` | entero | Hora UTC en **segundos** (Unix). Se manda como `datetime` |
+| `eventID` | entero | Tabla de `CONTRATO_SERVIDOR.md` (0 posición, 1 SOS, 11 latido, 16 a 19 fotos...) |
+| `posAge` | entero | Segundos desde la última posición, 0 a 255. 0 = posición nueva; 255 = 255 s o más, o nunca hubo |
+| `lat`, `lon` | real | 5 decimales; vacías si el teléfono nunca tuvo una posición |
+| `speed` | entero | km/h |
+| `course` | entero | Grados, 0 a 359 |
+| `bat` | entero | Batería en negativo, 0 a -100 |
+| `message` | texto | Detalle y nota del evento o de la foto |
+| `photo` | BLOB | JPEG crudo (hasta ~500 KB); a base64 solo al enviarlo |
+
+`posAge` y `message` se guardan, pero **todavía no viajan**: se activan cuando
+`/ingest` los acepte (`IngestMapper.SEND_POS_AGE_AND_MESSAGE`).
+
+Nunca pasan más de 30 s sin una fila nueva mientras se hace el seguimiento,
+haya o no GPS. Con el teléfono dormido por Android puede estirarse a 1 minuto
+o, sin el permiso de alarmas exactas, a unos 9.
+
+## `config` — datos de la app
+
+| Columna | Tipo | Qué es |
+|---|---|---|
+| `name` | texto | `activationID`, `assetID`, `token` |
+| `value` | texto | El valor, **cifrado** con el Android Keystore |
+
+## Tablas internas
+
+Las horas son milisegundos UTC. `queueId` es el `id` de su fila en `events`.
+
+### `pending_locations` — posiciones
 
 | Columna | Tipo | Qué es |
 |---|---|---|
@@ -29,10 +66,9 @@ al servidor**.
 | `documentId` | texto | DNI del conductor al guardar |
 | `driverState` | texto | Estado declarado (en viaje, descanso...) |
 
-Se borra: lo enviado de recorridos ya cerrados, y lo enviado de más de 7 días.
 Se conserva siempre la última posición (sirve para los eventos sin GPS).
 
-## `tracking_events` — eventos
+### `tracking_events` — eventos
 
 | Columna | Tipo | Qué es |
 |---|---|---|
@@ -40,41 +76,37 @@ Se conserva siempre la última posición (sirve para los eventos sin GPS).
 | `type` | texto | Código del evento (`MOB_SOS`, `MOB_CHKPT`...; tabla de `eventID` en `CONTRATO_SERVIDOR.md`) |
 | `latitude`, `longitude` | real | Dónde ocurrió |
 | `timestamp` | entero | Cuándo ocurrió |
-| `notes` | texto | Nota del conductor (todavía no viaja: falta el campo en `/ingest`, P-84) |
-| `metadataJson` | texto | Detalle (categoría del incidente, distancia del teléfono al vehículo...); tampoco viaja todavía |
+| `notes` | texto | Nota del conductor (va en `events.message`) |
+| `metadataJson` | texto | Detalle; a `events.message` pasa la categoría o el lugar |
 | `tripId` | texto | Viaje (versión anterior de la API) |
 | `isSynced` | 0/1 | 1 = el servidor respondió 200 |
-| `awaitingFix` | 0/1 | 1 = se creó sin ninguna posición; no sale hasta el primer fix |
+| `awaitingFix` | 0/1 | 1 = se creó sin ninguna posición; sale igual, sin `lat`/`lon` |
 | `plate`, `authorizationId`, `documentId`, `driverState` | texto | Igual que en posiciones |
 
-El evento no guarda velocidad ni rumbo: al enviarlo se toman de la posición
-GPS más cercana en el tiempo (hasta 60 s). Sin una cercana, no se mandan.
+La velocidad y el rumbo del evento salen de la última posición GPS (hasta 60 s
+antes) al guardarlo. Sin una cercana, no se mandan.
 
-Se borra: lo enviado de más de 7 días (las notas y el detalle todavía no
-llegan al servidor).
-
-## `pending_attachments` — fotos de carga
+### `pending_attachments` — fotos de carga
 
 | Columna | Tipo | Qué es |
 |---|---|---|
 | `id` | entero | Id interno |
-| `localPath` | texto | Ruta del JPEG comprimido (hasta ~500 KB) |
+| `localPath` | texto | Vacío: la imagen está en `events.photo` (con ruta, es de una versión anterior y pasa a la cola en el primer envío) |
 | `type` | texto | `CARGO_START`, `CARGO_END`, `INCIDENT`, `OTHER` (eventID 16 a 19) |
-| `notes` | texto | Nota de la foto (todavía no viaja, P-84) |
-| `latitude`, `longitude` | real | Dónde se sacó (0,0 = sin posición; se manda la última conocida) |
+| `notes` | texto | Nota de la foto (va en `events.message`) |
+| `latitude`, `longitude` | real | Dónde se sacó (0,0 = sin posición, no se manda) |
 | `timestamp` | entero | Cuándo se sacó |
 | `tripId` | texto | Viaje (versión anterior de la API) |
 | `isUploaded` | 0/1 | 1 = el servidor respondió 200 |
 | `remoteUrl` | texto | URL de la foto en la API anterior (vacío con el servidor propio) |
 | `plate`, `authorizationId`, `documentId` | texto | Igual que en posiciones |
 
-Se borra: con el 200 se borra el archivo y la fila queda como "Subida" en la
-lista de "Fotos de carga"; la fila se borra al cerrar el recorrido.
+Con el 200 se borra la imagen; el renglón queda como "Subida" en "Fotos de
+carga" hasta cerrar el recorrido o 24 h.
 
 ## Fuera de Room (DataStore)
 
-Configuración y estado, no cola: identidad del teléfono (activación, token,
-`assetID`), recorrido en curso, configuración operativa, último envío con 200
+Estado de la app, no cola: conductor, recorrido en curso, configuración operativa, último envío con 200
 y el medidor de datos. Está en `UserPreferences.kt`.
 
 ## Cómo mirarla

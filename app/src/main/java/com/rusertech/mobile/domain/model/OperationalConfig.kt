@@ -11,14 +11,12 @@ package com.rusertech.mobile.domain.model
  * El contrato de intercambio está documentado en docs/openapi.yaml (OperationalConfig).
  */
 data class OperationalConfig(
-    /** Intervalo del heartbeat de presencia con tracking activo. */
-    val heartbeatIntervalMinutes: Int = 5,
     /** Minutos detenido sin declarar antes de emitir MOB_STOP. */
     val stopThresholdMinutes: Int = 5,
     /** Intervalo de muestreo GPS en movimiento. */
     val intervalMovingSeconds: Int = 5,
     /** Intervalo de muestreo GPS detenido. */
-    val intervalIdleSeconds: Int = 30,
+    val intervalIdleSeconds: Int = 25,
     /** Desplazamiento mínimo para persistir un punto. */
     val minDisplacementMeters: Float = 10f,
     /** Precisión máxima aceptada de un fix; peores se descartan. */
@@ -26,20 +24,31 @@ data class OperationalConfig(
     /** Minutos de movimiento continuo para el MOB_RESUME automático. */
     val autoResumeMinutes: Int = 3,
 ) {
-    val heartbeatIntervalMs: Long get() = heartbeatIntervalMinutes * 60_000L
     val stopThresholdMs: Long get() = stopThresholdMinutes * 60_000L
-    val intervalMovingMs: Long get() = intervalMovingSeconds * 1_000L
-    val intervalIdleMs: Long get() = intervalIdleSeconds * 1_000L
+    val intervalMovingMs: Long get() = (intervalMovingSeconds * 1_000L).coerceAtMost(MAX_SAMPLING_MS)
+    val intervalIdleMs: Long get() = (intervalIdleSeconds * 1_000L).coerceAtMost(MAX_SAMPLING_MS)
     val autoResumeMs: Long get() = autoResumeMinutes * 60_000L
 
     companion object {
         /**
-         * Defaults del perfil de custodia (docs/PERFILES.md): presencia más
+         * Con el seguimiento activo nunca pasa más de esto sin un registro,
+         * haya o no GPS (Gustavo y Matías, 26/12/2026). No es configurable.
+         */
+        const val RECORD_INTERVAL_MS = 30_000L
+
+        /**
+         * Tope del muestreo GPS: un poco menos que [RECORD_INTERVAL_MS], para
+         * que con señal el registro de los 30 s sea una posición y no un
+         * latido.
+         */
+        const val MAX_SAMPLING_MS = 25_000L
+
+        /**
+         * Defaults del perfil de custodia (docs/PERFILES.md): muestreo más
          * frecuente y paradas detectadas antes. Lo que mande el servidor pisa
          * cada valor.
          */
         val CUSTODY = OperationalConfig(
-            heartbeatIntervalMinutes = 2,
             stopThresholdMinutes = 3,
             intervalMovingSeconds = 5,
             intervalIdleSeconds = 15

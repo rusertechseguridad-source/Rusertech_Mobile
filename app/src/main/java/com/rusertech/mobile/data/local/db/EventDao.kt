@@ -11,41 +11,33 @@ interface EventDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: EventEntity): Long
 
-    // awaitingFix = 0: un evento que espera su primer fix de GPS NUNCA se envía
-    // (sus coordenadas todavía son el placeholder 0,0).
-    // Los SOS van primero: con una cola larga (horas sin red) no esperan
-    // detrás de otros eventos ni quedan fuera del lote.
-    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 ORDER BY (type = 'MOB_SOS') DESC, timestamp ASC LIMIT :limit")
+    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 ORDER BY timestamp ASC LIMIT :limit")
     suspend fun getUnsynced(limit: Int = 30): List<EventEntity>
 
-    @Query("UPDATE tracking_events SET isSynced = 1 WHERE id IN (:ids)")
-    suspend fun markSynced(ids: List<Long>)
+    @Query("UPDATE tracking_events SET isSynced = 1 WHERE queueId IN (:queueIds)")
+    suspend fun markSynced(queueIds: List<Long>)
 
-    /** SOS listos para enviar: salen antes que todo lo demás, en su propio lote. */
-    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 AND type = 'MOB_SOS' ORDER BY timestamp ASC LIMIT :limit")
-    suspend fun getUnsyncedSos(limit: Int): List<EventEntity>
-
-    /** De [ids], los que siguen sin enviar (control previo a mandarlos). */
-    @Query("SELECT id FROM tracking_events WHERE id IN (:ids) AND isSynced = 0")
-    suspend fun stillUnsynced(ids: List<Long>): List<Long>
-
-    @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1")
+    @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1 AND isSynced = 0")
     suspend fun countAwaitingFix(): Int
 
-    /** SOS guardados que esperan su primer fix (P-17: el estado del botón mira solo el SOS). */
-    @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1 AND type = 'MOB_SOS'")
-    suspend fun countAwaitingSos(): Int
-
-    /** Ídem, observable: la pantalla principal se mantiene encendida mientras haya alguno. */
-    @Query("SELECT COUNT(*) FROM tracking_events WHERE awaitingFix = 1 AND type = 'MOB_SOS'")
-    fun observeAwaitingSos(): Flow<Int>
-
     /**
-     * Completa con el primer fix real las coordenadas de los eventos que se
-     * crearon sin ninguna posición disponible, y los libera para el sync.
+     * SOS creados sin ninguna posición y sin una posterior que diga dónde está
+     * el conductor: 0 = alguno falta enviar, 1 = ya salieron, null = ninguno.
      */
-    @Query("UPDATE tracking_events SET latitude = :lat, longitude = :lng, awaitingFix = 0 WHERE awaitingFix = 1")
-    suspend fun resolveAwaitingFix(lat: Double, lng: Double): Int
+    @Query(SOS_WITHOUT_POSITION)
+    suspend fun sosWithoutPosition(): Int?
+
+    /** Ídem, observable: estado del botón y pantalla encendida (P-17, P-26). */
+    @Query(SOS_WITHOUT_POSITION)
+    fun observeSosWithoutPosition(): Flow<Int?>
+
+    /** Eventos sin enviar creados sin ninguna posición. */
+    @Query("SELECT * FROM tracking_events WHERE awaitingFix = 1 AND isSynced = 0")
+    suspend fun getAwaitingFix(): List<EventEntity>
+
+    /** Les pone la posición del primer fix real (mapa e historial). */
+    @Query("UPDATE tracking_events SET latitude = :lat, longitude = :lng, awaitingFix = 0 WHERE id IN (:ids)")
+    suspend fun resolveAwaitingFix(ids: List<Long>, lat: Double, lng: Double): Int
 
     @Query("SELECT * FROM tracking_events ORDER BY timestamp DESC LIMIT :limit")
     fun getRecent(limit: Int = 30): Flow<List<EventEntity>>
@@ -62,23 +54,35 @@ interface EventDao {
     fun observeUnsentSosCount(): Flow<Int>
 
     /**
-     * P-34: hora de creación del evento listo para enviar (con posición) más
-     * viejo que sigue sin salir; null si no hay ninguno. Los que esperan su
-     * primer fix no cuentan: esos no salen hasta tener posición.
+     * P-34: hora de creación del evento más viejo que sigue sin salir; null si
+     * no hay ninguno.
      */
-    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0")
+    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0")
     fun observeOldestUnsentTimestamp(): Flow<Long?>
 
+    /** Ídem sin los SOS: en custodia son silenciosos y no disparan avisos. */
+    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0 AND type != 'MOB_SOS'")
+    fun observeOldestUnsentVisible(): Flow<Long?>
+
     /** Ídem, lectura única. */
-    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0")
+    @Query("SELECT MIN(timestamp) FROM tracking_events WHERE isSynced = 0")
     suspend fun getOldestUnsentTimestamp(): Long?
 
     @Query("DELETE FROM tracking_events WHERE isSynced = 1 AND timestamp < :before")
     suspend fun purgeSynced(before: Long)
 
-    /** Como [getUnsynced], salteando los que el servidor rechazó en este ciclo. */
-    @Query("SELECT * FROM tracking_events WHERE isSynced = 0 AND awaitingFix = 0 AND id NOT IN (:skip) ORDER BY (type = 'MOB_SOS') DESC, timestamp ASC LIMIT :limit")
-    suspend fun getUnsyncedExcept(skip: List<Long>, limit: Int): List<EventEntity>
+    /**
+     * Borra lo enviado que no es del recorrido en curso ([current]; null = todo
+     * lo enviado). Un SOS que salió sin ubicación queda hasta mandar una
+     * posición, como mucho 24 h. Va antes que la purga de posiciones: mira
+     * si hubo una.
+     */
+    @Query(
+        "DELETE FROM tracking_events WHERE id IN (SELECT e.id FROM tracking_events e WHERE e.isSynced = 1 " +
+            "AND (:current IS NULL OR e.authorizationId IS NULL OR e.authorizationId != :current) " +
+            "AND (e.awaitingFix = 0 OR e.type != 'MOB_SOS' OR " + LOCATED_AFTER + "))"
+    )
+    suspend fun purgeSyncedOutside(current: String?)
 
     /** Métricas: eventos del recorrido por tipo. null = todos. */
     @Query("SELECT type, COUNT(*) AS count FROM tracking_events WHERE (:auth IS NULL OR authorizationId = :auth) GROUP BY type ORDER BY count DESC")
@@ -96,6 +100,18 @@ interface EventDao {
     @Query("UPDATE tracking_events SET plate = COALESCE(plate, :plate), documentId = COALESCE(documentId, :documentId) WHERE plate IS NULL OR documentId IS NULL")
     suspend fun backfillLegacy(plate: String, documentId: String)
 }
+
+/**
+ * Hay una posición real posterior al evento `e`; si el evento ya salió, una
+ * que también salió. Un minuto de margen: la hora del GPS y la del teléfono
+ * difieren.
+ */
+private const val LOCATED_AFTER =
+    "EXISTS (SELECT 1 FROM pending_locations l WHERE l.isHeartbeat = 0 " +
+        "AND l.timestamp >= e.timestamp - 60000 AND (e.isSynced = 0 OR l.isSynced = 1))"
+
+private const val SOS_WITHOUT_POSITION =
+    "SELECT MIN(isSynced) FROM tracking_events e WHERE e.awaitingFix = 1 AND e.type = 'MOB_SOS' AND NOT " + LOCATED_AFTER
 
 /** Cantidad de eventos de un tipo (métricas). */
 data class TypeCount(val type: String, val count: Int)

@@ -18,6 +18,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,17 +49,21 @@ class IngestSenderTest {
     private val network = mockk<NetworkUtil>()
     private val requests = mutableListOf<List<IngestPoint>>()
     private lateinit var sender: IngestSender
+    private lateinit var store: RecordStore
+    private fun newSender() = IngestSender(context, store, db.queueDao(), db.locationDao(), db.attachmentDao(), api, prefs, network, scope)
 
     /** Respuesta del servidor simulado para cada pedido. */
     private var server: suspend (List<IngestPoint>) -> Response<IngestResponse> = { ok(it.size) }
 
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
+        store = RecordStore(db)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         // El Android simulado no tiene Process.getStartElapsedRealtime().
         mockkObject(DeliveryNotes)
-        coEvery { DeliveryNotes.onDelivered(any(), any()) } returns Unit
+        coEvery { DeliveryNotes.onDelivered(any(), any(), any()) } returns Unit
         coEvery { prefs.assetId() } returns "1"
+        coEvery { prefs.isDeviceActivated() } returns true
         coEvery { prefs.authorizationSnapshot() } returns null
         every { network.isOnline() } returns false
         coEvery { api.ingestPoints(any()) } coAnswers {
@@ -66,7 +71,7 @@ class IngestSenderTest {
             synchronized(requests) { requests += batch }
             server(batch)
         }
-        sender = IngestSender(context, db.locationDao(), db.eventDao(), db.attachmentDao(), api, prefs, network, scope)
+        sender = newSender()
     }
 
     @After fun teardown() {
@@ -80,15 +85,20 @@ class IngestSenderTest {
 
     private val t0 = System.currentTimeMillis() - 60_000L
 
-    private suspend fun point(at: Long = t0, speed: Float = 10f) = db.locationDao().insert(
+    private suspend fun point(at: Long = t0, speed: Float = 10f, auth: String? = null) = store.saveLocation(
         LocationEntity(latitude = -34.6, longitude = -58.4, accuracy = 5f, speed = speed, heading = 90f,
-            altitude = 0.0, battery = 80, timestamp = at)
+            altitude = 0.0, battery = 80, timestamp = at, authorizationId = auth)
     )
 
-    private suspend fun event(type: String = "MOB_SOS", at: Long = t0): EventEntity {
-        val e = EventEntity(type = type, latitude = -34.6, longitude = -58.4, timestamp = at)
-        return e.copy(id = db.eventDao().insert(e))
-    }
+    private suspend fun event(type: String = "MOB_SOS", at: Long = t0, noPosition: Boolean = false): EventEntity =
+        store.saveEvent(EventEntity(type = type, latitude = if (noPosition) 0.0 else -34.6,
+            longitude = if (noPosition) 0.0 else -58.4, timestamp = at, awaitingFix = noPosition), 0, 80)
+
+    private suspend fun photo(at: Long = t0, auth: String? = null, lat: Double? = -34.6) = store.savePhoto(
+        AttachmentEntity(localPath = "", type = "OTHER", latitude = lat ?: 0.0, longitude = -58.4, timestamp = at, authorizationId = auth),
+        lat, lat?.let { -58.4 }, 0, 80, byteArrayOf(1, 2, 3))
+
+    private suspend fun queued() = db.queueDao().count()
 
     @Test fun eventsAndPointsGoInOneBatchByTime() = runBlocking {
         point(t0 + 2_000); event("MOB_CHKPT", t0 + 1_000); point(t0)
@@ -123,12 +133,7 @@ class IngestSenderTest {
 
     /** Cinco fotos que fallan no le sacan el lugar a la sexta. */
     @Test fun waitingPhotosDoNotBlockTheNextOne() = runBlocking {
-        val dir = File(context.filesDir, "cargo_photos").apply { mkdirs() }
-        repeat(6) { i ->
-            val f = File(dir, "p$i.jpg").apply { writeBytes(byteArrayOf(i.toByte())) }
-            db.attachmentDao().insert(AttachmentEntity(localPath = f.absolutePath, type = "other",
-                latitude = -34.6, longitude = -58.4, timestamp = t0 + i * 1_000L))
-        }
+        repeat(6) { photo(t0 + it * 1_000L) }
         server = { error(413) }
         assertEquals(0, sender.sendAll())
         assertEquals(5, requests.size)
@@ -181,9 +186,7 @@ class IngestSenderTest {
 
     /** Una foto lenta no frena a las posiciones ni a los SOS. */
     @Test fun slowPhotoDoesNotBlockLightSending() = runBlocking {
-        val f = File(context.filesDir, "cargo_photos/lenta.jpg").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1)) }
-        db.attachmentDao().insert(AttachmentEntity(localPath = f.absolutePath, type = "other",
-            latitude = -34.6, longitude = -58.4, timestamp = t0))
+        photo()
         val uploading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         server = { batch ->
@@ -215,7 +218,7 @@ class IngestSenderTest {
             if (batch.singleOrNull()?.eventID == 1) { arrived.complete(Unit); release.await() }
             ok(batch.size)
         }
-        val urgent = async(Dispatchers.IO) { sender.sendEventUrgent(sos) }
+        val urgent = async(Dispatchers.IO) { sender.sendUrgent(sos.queueId!!) }
         arrived.await()
         sender.sendAll()
         release.complete(Unit)
@@ -227,8 +230,8 @@ class IngestSenderTest {
     /** El evento leído antes de que el urgente termine no se reenvía después. */
     @Test fun sosAlreadyDeliveredIsNotSentAgain() = runBlocking {
         val sos = event()
-        assertTrue(sender.sendEventUrgent(sos))
-        assertTrue("ya entregado", sender.sendEventUrgent(sos))
+        assertTrue(sender.sendUrgent(sos.queueId!!))
+        assertTrue("ya entregado", sender.sendUrgent(sos.queueId!!))
         assertEquals(1, requests.flatten().count { it.eventID == 1 })
     }
 
@@ -238,23 +241,263 @@ class IngestSenderTest {
         assertEquals(72, requests.flatten().first { it.eventID == 1 }.speed)
     }
 
-    @Test fun photoGoesAloneAndItsFileIsDeletedOnlyWithA200() = runBlocking {
-        val file = File(context.filesDir, "cargo_photos/f.jpg").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
-        db.attachmentDao().insert(AttachmentEntity(localPath = file.absolutePath, type = "cargo_start",
-            latitude = -34.6, longitude = -58.4, timestamp = t0, authorizationId = "A"))
+    @Test fun photoGoesAloneAndIsDeletedOnlyWhenTaken() = runBlocking {
+        photo(auth = "A")
         coEvery { prefs.authorizationSnapshot() } returns mockk(relaxed = true) { every { id } returns "A" }
-        point()
+        point(auth = "A")
         server = { batch -> if (batch.any { it.photo != null }) ok(0) else ok(batch.size) }
         sender.sendAll()
-        assertTrue("el servidor no la tomó: el archivo sigue", file.exists())
+        assertEquals("el servidor no la tomó: la foto sigue", 1, queued())
         assertEquals(2, requests.size)
         assertEquals(null, requests[0].single().photo)
 
         // Otra instancia: sin la espera de la foto que falló.
-        sender = IngestSender(context, db.locationDao(), db.eventDao(), db.attachmentDao(), api, prefs, network, scope)
+        sender = newSender()
         server = { ok(it.size) }
         assertEquals(1, sender.sendAll())
-        assertFalse(file.exists())
-        assertTrue(db.attachmentDao().getUnuploaded().isEmpty())
+        assertEquals("AQID", requests.last().single().photo)
+        assertEquals(0, queued())
+        assertTrue("queda en el historial como subida", db.attachmentDao().getRecent().first().single().isUploaded)
+    }
+
+    /** Con el 200 se vacía la cola, pero el mapa y las métricas conservan todo. */
+    @Test fun historyStaysAfterA200() = runBlocking {
+        coEvery { prefs.authorizationSnapshot() } returns mockk(relaxed = true) { every { id } returns "A" }
+        point(auth = "A"); point(t0 + 1, auth = "A")
+        sender.sendAll()
+        assertEquals(0, queued())
+        assertEquals(2, db.locationDao().getTrackSince(0).size)
+        assertTrue(db.locationDao().getUnsynced().isEmpty())
+    }
+
+    /** Un SOS sin ninguna posición sale igual, sin lat ni lon. */
+    @Test fun sosWithoutPositionIsSent() = runBlocking {
+        event(noPosition = true)
+        assertEquals(1, sender.sendAll())
+        assertEquals(null, requests.single().single().lat)
+    }
+
+    /** Si el servidor no toma registros sin posición, no frenan ni se pierden. */
+    @Test fun rejectedRecordsWithoutPositionDoNotBlock() = runBlocking {
+        repeat(100) { store.savePresenceWithoutPosition(t0 + it * 30_000L, 80) }
+        val sos = event(noPosition = true)
+        point()
+        server = { batch -> if (batch.any { it.lat == null }) error(400) else ok(batch.size) }
+        try { sender.sendAll(); fail("tenía que avisar") } catch (_: IllegalStateException) {}
+        assertTrue(db.locationDao().getUnsynced().isEmpty())
+        assertEquals(101, queued())
+        assertTrue("pedidos: ${requests.size}", requests.size <= 3)
+
+        // Llega una posición: el SOS se completa y sale sin esperar.
+        sender.retryNow(store.resolveAwaitingFix(-34.7, -58.5))
+        requests.clear()
+        sender.sendAll()
+        assertEquals(-34.7, requests.single().single().lat!!, 0.0)
+        assertTrue(sender.sendUrgent(sos.queueId!!))
+        assertEquals(100, queued())
+    }
+
+    /** Después de una falla se prueba con un lote chico; con el 200 vuelve el normal. */
+    @Test fun afterAFailureASmallBatchGoesFirst() = runBlocking {
+        repeat(200) { point(t0 + it) }
+        server = { throw IOException("sin conexión") }
+        try { sender.sendAll(); fail("tenía que fallar") } catch (_: IOException) {}
+        assertEquals(200, requests.single().size)
+        // En pausa: no se reenvía enseguida.
+        try { sender.sendAll(); fail("en pausa") } catch (_: IllegalStateException) {}
+        assertEquals(1, requests.size)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(16))
+        server = { ok(it.size) }
+        requests.clear()
+        assertEquals(200, sender.sendAll())
+        assertEquals(listOf(25, 175), requests.map { it.size })
+    }
+
+    /** Lo guardado sin red sale solo cuando vuelve, sin que nadie lo pida. */
+    @Test fun queueDrainsByItselfWhenTheNetworkReturns() = runBlocking {
+        point(); sender.requestSend()
+        kotlinx.coroutines.delay(300)
+        assertEquals(1, queued())
+        every { network.isOnline() } returns true
+        kotlinx.coroutines.withTimeout(IngestSender.CHECK_EVERY_MS * 2) {
+            while (queued() > 0) kotlinx.coroutines.delay(50)
+        }
+        assertEquals(1, requests.size)
+    }
+
+    /** Dos ciclos a la vez no encolan dos veces la misma foto. */
+    @Test fun oldPhotoIsQueuedOnce() = runBlocking {
+        val row = AttachmentEntity(localPath = "/x.jpg", type = "OTHER", latitude = 0.0, longitude = 0.0, timestamp = t0)
+        val saved = row.copy(id = db.attachmentDao().insert(row))
+        store.queueOldPhoto(saved, byteArrayOf(1)); store.queueOldPhoto(saved, byteArrayOf(1))
+        assertEquals(1, queued())
+    }
+
+    /** Una foto de una versión anterior, en archivo, pasa a la cola y sale. */
+    @Test fun oldPhotoFileIsAdopted() = runBlocking {
+        val file = File(context.filesDir, "cargo_photos/vieja.jpg").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        db.attachmentDao().insert(AttachmentEntity(localPath = file.absolutePath, type = "CARGO_END", latitude = -34.6, longitude = -58.4, timestamp = t0))
+        db.attachmentDao().insert(AttachmentEntity(localPath = "/no/existe.jpg", type = "OTHER", latitude = 0.0, longitude = 0.0, timestamp = t0))
+        sender = newSender()
+        assertEquals(1, sender.sendAll())
+        assertEquals(17, requests.single().single().eventID)
+        assertEquals("la que no tiene archivo se descarta", 0, db.attachmentDao().getPendingCount().first())
+    }
+
+    private fun later(seconds: Long) =
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(seconds))
+
+    /** Diez registros viejos que el servidor nunca toma no traban la cola. */
+    @Test fun oldBadRecordsDoNotBlockTheNewOnes() = runBlocking {
+        for (code in listOf(400, 422, 500, 413)) {
+            sender = newSender()
+            db.clearAllTables()
+            repeat(10) { point(t0 - 100_000L + it, speed = 99f) }
+            repeat(40) { point(t0 + it) }
+            server = { batch -> if (batch.any { it.speed == 356 }) error(code) else ok(batch.size) }
+            repeat(4) { try { sender.sendAll() } catch (_: IllegalStateException) {}; later(16) }
+            val left = db.locationDao().getUnsynced(500)
+            assertTrue("con $code quedan ${left.size}", left.all { it.speed == 99f })
+        }
+    }
+
+    /** Con un error del servidor y poco pendiente también se espera. */
+    @Test fun aServerErrorPausesEvenWithFewRecords() = runBlocking {
+        point()
+        for (code in listOf(500, 422)) {
+            sender = newSender()
+            server = { error(code) }
+            try { sender.sendAll(); fail("tenía que avisar") } catch (_: IllegalStateException) {}
+            requests.clear()
+            try { sender.sendAll() } catch (_: IllegalStateException) {}
+            assertTrue("con $code insistió", requests.isEmpty())
+        }
+    }
+
+    /** Un 200 que no guardó nada no borra el SOS. */
+    @Test fun a200WithNothingReceivedKeepsTheRecord() = runBlocking {
+        val sos = event()
+        server = { ok(0) }
+        assertEquals(false, sender.sendUrgent(sos.queueId!!))
+        try { sender.sendAll() } catch (_: IllegalStateException) {}
+        assertEquals(1, queued())
+        assertEquals(1, db.eventDao().getUnsynced().size)
+    }
+
+    /** Dado de baja no sale nada, aunque quede un assetID guardado. */
+    @Test fun nothingIsSentWithoutASession() = runBlocking {
+        val sos = event(); photo()
+        coEvery { prefs.isDeviceActivated() } returns false
+        sender.sendAll()
+        assertEquals(false, sender.sendUrgent(sos.queueId!!))
+        assertTrue(requests.isEmpty())
+        assertEquals(2, queued())
+    }
+
+    /** Un SOS sin ubicación lo está hasta que haya una posición posterior. */
+    @Test fun sosWithoutPositionStateFollowsTheQueue() = runBlocking {
+        val dao = db.eventDao()
+        point(t0 - 3_600_000L)
+        assertEquals(null, dao.sosWithoutPosition())
+        val sos = event(noPosition = true)
+        assertEquals("sin enviar", 0, dao.sosWithoutPosition())
+        sender.sendUrgent(sos.queueId!!)
+        assertEquals("salió sin ubicación", 1, dao.sosWithoutPosition())
+        // Uno que ya salió no se completa: es lo que tiene el servidor.
+        assertTrue(store.resolveAwaitingFix(-34.7, -58.5).isEmpty())
+        point(t0 + 30_000L)
+        assertEquals("guardada pero sin enviar", 1, dao.sosWithoutPosition())
+        sender.sendAll()
+        assertEquals(null, dao.sosWithoutPosition())
+        // Cierra el viaje con un latido como último registro: no reaparece.
+        store.saveLocation(LocationEntity(latitude = -34.6, longitude = -58.4, accuracy = 5f, speed = 0f, heading = 0f,
+            altitude = 0.0, battery = 80, timestamp = t0 + 40_000L, isHeartbeat = true))
+        sender.sendAll()
+        store.purge(null, System.currentTimeMillis())
+        assertEquals(null, dao.sosWithoutPosition())
+    }
+
+    /** Malos adelante y también el último: igual salen los buenos del medio. */
+    @Test fun goodRecordsBetweenBadOnesGoOut() = runBlocking {
+        for (code in listOf(500, 422)) {
+            sender = newSender()
+            db.clearAllTables()
+            repeat(12) { point(t0 - 100_000L + it, speed = 99f) }
+            repeat(30) { point(t0 + it) }
+            point(t0 + 50_000L, speed = 99f)
+            requests.clear()
+            server = { batch -> if (batch.any { it.speed == 356 }) error(code) else ok(batch.size) }
+            repeat(5) { try { sender.sendAll() } catch (_: IllegalStateException) {}; later(16) }
+            val left = db.locationDao().getUnsynced(500)
+            assertTrue("con $code quedan ${left.size}", left.all { it.speed == 99f })
+        }
+    }
+
+    /** Servidor con error para todo: pocos pedidos, y al volver sale todo. */
+    @Test fun aBrokenServerGetsFewRequests() = runBlocking {
+        repeat(100) { point(t0 + it) }
+        server = { error(500) }
+        try { sender.sendAll() } catch (_: IllegalStateException) {}
+        requests.clear()
+        repeat(4) { later(16); try { sender.sendAll() } catch (_: IllegalStateException) {} }
+        assertTrue("pedidos: ${requests.size}", requests.size <= 16 && requests.all { it.size == 1 })
+        server = { ok(it.size) }
+        repeat(2) { later(600); try { sender.sendAll() } catch (_: IllegalStateException) {} }
+        assertEquals(0, queued())
+    }
+
+    /** También se espacia si el que está colgado es el envío normal. */
+    @Test fun quickSendBacksOffBehindAStuckSend() = runBlocking {
+        // Sin el ciclo automático: con red, se llevaría el registro antes.
+        scope.cancel()
+        point()
+        val arrived = CompletableDeferred<Unit>()
+        server = { arrived.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+        every { network.isOnline() } returns true
+        val stuck = async(Dispatchers.IO) { sender.sendLight() }
+        arrived.await()
+        sender.sendQuick(limitMs = 200)
+        stuck.cancel()
+        server = { ok(it.size) }
+        sender.sendQuick(limitMs = 200)
+        assertEquals("en espera", 1, queued())
+        later(61)
+        sender.sendQuick()
+        assertEquals(0, queued())
+    }
+
+    /** Dormido y con señal que no transmite: se espacia; el envío normal, no. */
+    @Test fun quickSendBacksOffWhenItDoesNotFinish() = runBlocking {
+        // Sin el ciclo automático: con red, se llevaría el registro antes.
+        scope.cancel()
+        point()
+        server = { kotlinx.coroutines.awaitCancellation() }
+        every { network.isOnline() } returns true
+        sender.sendQuick(limitMs = 200)
+        assertEquals(1, requests.size)
+        server = { ok(it.size) }
+        sender.sendQuick(limitMs = 200)
+        assertEquals("en espera", 1, requests.size)
+        later(61)
+        sender.sendQuick()
+        assertEquals(0, queued())
+    }
+
+    /** La antigüedad de una posición conseguida después no se informa como 0. */
+    @Test fun lateFixKeepsItsRealAge() = runBlocking {
+        val old = event(at = System.currentTimeMillis() - 3_600_000L, noPosition = true)
+        val recent = event(at = System.currentTimeMillis() - 60_000L, noPosition = true)
+        store.resolveAwaitingFix(-34.7, -58.5)
+        assertEquals(255, db.queueDao().row(old.queueId!!)!!.posAge)
+        assertTrue(db.queueDao().row(recent.queueId!!)!!.posAge!! in 60..70)
+    }
+
+    /** La posición de la activación anterior no se usa como propia. */
+    @Test fun positionsOfAnotherDriverAreNotReused() = runBlocking {
+        point()
+        val last = db.locationDao().lastId()
+        assertEquals(null, db.locationDao().getMostRecent(last))
+        point()
+        assertEquals(last + 1, db.locationDao().getMostRecent(last)!!.id)
     }
 }

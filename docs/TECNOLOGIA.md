@@ -50,7 +50,7 @@ Flujo: la app guarda todo primero en el teléfono (Room) y después lo manda por
 | UI | androidx.navigation:navigation-compose | 2.7.7 | Navegación entre pantallas |
 | Inyección de dependencias | Hilt (com.google.dagger:hilt-android) | 2.51.1 | DI |
 | Inyección de dependencias | androidx.hilt (navigation-compose, work) | 1.2.0 | ViewModels y Workers con Hilt |
-| Persistencia | Room (runtime, ktx) | 2.6.1 | Cola offline (base `rusertech_db`, versión 6) |
+| Persistencia | Room (runtime, ktx) | 2.6.1 | Cola offline (base `rusertech_db`, versión 8; ver `BASE_LOCAL.md`) |
 | Persistencia | DataStore Preferences | 1.1.1 | Identidad, viaje activo y configuración (`rusertech_prefs`) |
 | Tareas en segundo plano | WorkManager (work-runtime-ktx) | 2.9.1 | Sincronización periódica |
 | GPS | play-services-location | 21.3.0 | FusedLocationProvider |
@@ -87,11 +87,11 @@ util/        Batería, red, compresión de imágenes, validadores, ajustes por f
 | Componente | Detalle |
 |---|---|
 | `TrackingService` | Foreground service de tipo `location` con notificación persistente. Recibe los fixes, decide qué guardar y detecta las paradas y los eventos automáticos. |
-| `LocationManager` | FusedLocationProvider con `PRIORITY_HIGH_ACCURACY` e intervalo adaptativo: 5 s en movimiento y 30 s detenido, configurables por tenant. Descarta los fixes con precisión peor que 50 m. |
-| Heartbeat | AlarmManager con `setExactAndAllowWhileIdle`, que despierta el equipo aun en Doze. No usa `delay()`. |
+| `LocationManager` | FusedLocationProvider con `PRIORITY_HIGH_ACCURACY` e intervalo adaptativo: 5 s en movimiento y 25 s detenido (15 s en custodia), configurables por tenant. Descarta los fixes con precisión peor que 50 m. |
+| Heartbeat | AlarmManager con `setExactAndAllowWhileIdle`, que despierta el equipo aun en Doze (sin el permiso, la variante inexacta). Con el equipo despierto lo cubre el propio servicio. |
 | `SyncWorker` | WorkManager periódico cada 15 min con red. Manda puntos, eventos y el cierre de viaje pendiente. |
 | `AttachmentSyncWorker` | WorkManager para subir las fotos de a una (multipart no admite lotes). Antes, la app intenta subir cada foto apenas se saca. |
-| `BootReceiver` | Al reiniciar el teléfono o actualizar la app, retoma el tracking si estaba activo. Sin permiso de ubicación "todo el tiempo" no arranca: muestra una notificación para reanudar a mano. |
+| `BootReceiver`, `HeartbeatReceiver` | Al reiniciar el teléfono, actualizar la app o vencer la alarma con la app cerrada, retoman el tracking si estaba activo. Sin permiso de ubicación "todo el tiempo" no arranca: muestra una notificación para reanudar a mano. |
 | `FileProvider` | La cámara del sistema escribe ahí las fotos de carga. |
 | Geocoder de Android | Direcciones. Nominatim solo como respaldo. |
 
@@ -99,7 +99,7 @@ util/        Batería, red, compresión de imágenes, validadores, ajustes por f
 
 | Dónde | Qué guarda |
 |---|---|
-| Room `rusertech_db` (v6) | `pending_locations` (puntos y heartbeats), `tracking_events` (eventos), `pending_attachments` (fotos pendientes) |
+| Room `rusertech_db` (v8) | `events` (cola de envío), `config` (credenciales cifradas), y las internas `pending_locations` (puntos y heartbeats), `tracking_events` (eventos), `pending_attachments` (fotos pendientes) |
 | DataStore `rusertech_prefs` | DNI, patente, código de activación, `avlUserCode`, `apiKey`, viaje activo, cierre de viaje pendiente, estado del conductor y la configuración operativa del login |
 
 ### Permisos

@@ -9,7 +9,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.rusertech.mobile.data.local.db.AttachmentDao
+import com.rusertech.mobile.data.local.db.QueueDao
+import com.rusertech.mobile.domain.model.OperationalConfig
+import com.rusertech.mobile.service.TrackingService
 import com.rusertech.mobile.data.local.db.EventDao
 import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.db.TypeCount
@@ -82,7 +84,7 @@ class MetricsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val locationDao: LocationDao,
     eventDao: EventDao,
-    attachmentDao: AttachmentDao,
+    queueDao: QueueDao,
     private val prefs: UserPreferences,
     private val networkUtil: NetworkUtil
 ) : ViewModel() {
@@ -109,27 +111,23 @@ class MetricsViewModel @Inject constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val pending: StateFlow<PendingData?> = combine(
-        locationDao.getUnsyncedCount(),
-        eventDao.getUnsyncedCount(),
-        attachmentDao.getPendingCount(),
-        eventDao.observeUnsentSosCount(),
-        prefs.driverProfile
-    ) { p, e, f, sos, profile ->
+    val pending: StateFlow<PendingData?> = combine(queueDao.observeCount(), prefs.driverProfile) { c, profile ->
         // Custodia: el total es el real, pero el SOS silencioso no figura
         // como evento (sin otros eventos, "Eventos: 1" lo delataría).
-        if (profile == "custody") PendingData(p + sos, e - sos, f) else PendingData(p, e, f)
+        if (profile == "custody") PendingData(c.points + c.sos, c.events - c.sos, c.photos)
+        else PendingData(c.points, c.events, c.photos)
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val tracking: StateFlow<TrackingStatus?> = combine(
         prefs.isTracking,
         locationDao.observeLastRecordAt(),
-        prefs.operationalConfig
-    ) { active, last, config ->
-        // Con el seguimiento activo, al menos un latido por intervalo: dos
+        // Los latidos sin ninguna posición no están en la tabla de posiciones.
+        TrackingService.lastRecordAt
+    ) { active, saved, session ->
+        // Con el seguimiento activo hay un registro cada 30 s como mucho: tres
         // intervalos sin nada es que algo se cortó.
-        TrackingStatus(active, last, 2 * config.heartbeatIntervalMs)
+        TrackingStatus(active, listOfNotNull(saved, session).maxOrNull(), 3 * OperationalConfig.RECORD_INTERVAL_MS)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val lastSentAt: StateFlow<Long?> = prefs.lastIngestOkAt

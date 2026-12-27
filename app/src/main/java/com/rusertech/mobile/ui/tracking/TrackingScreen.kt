@@ -175,7 +175,7 @@ fun TrackingScreen(
     LaunchedEffect(locationEnabled) {
         if (locationEnabled) viewModel.retryQueuedSos()
     }
-    // P-26: un SOS en cola sin GPS con el seguimiento detenido solo se libera
+    // P-26: un SOS sin ubicación con el seguimiento detenido solo la consigue
     // con el fix único, que necesita la app en pantalla. Mientras tanto la
     // pantalla no se apaga sola, con condiciones para no agotar la batería
     // que mantiene vivo el aviso:
@@ -184,9 +184,10 @@ fun TrackingScreen(
     // - con más de SOS_KEEP_SCREEN_ON_MIN_BATTERY % de batería o cargando;
     // - como máximo SOS_KEEP_SCREEN_ON_MAX_MS. Pasado el tope la pantalla se
     //   apaga como siempre y el reintento sigue al volver a la app.
-    val sosAwaitingFix by viewModel.sosAwaitingFix.collectAsStateWithLifecycle()
+    // Custodia: no se hace, el teléfono encendido delataría el SOS.
+    val sosWithoutPosition by viewModel.sosWithoutPosition.collectAsStateWithLifecycle()
     val rootView = androidx.compose.ui.platform.LocalView.current
-    val wantScreenOn = sosAwaitingFix && !isTracking && locationEnabled
+    val wantScreenOn = sosWithoutPosition != null && !isCustody && !isTracking && locationEnabled
     var screenOnAllowed by remember { mutableStateOf(false) }
     LaunchedEffect(wantScreenOn) {
         screenOnAllowed = false
@@ -303,15 +304,18 @@ fun TrackingScreen(
         }
     }
 
-    // C1: si el conductor llegó desde la notificación de reanudación del
-    // BootReceiver (tracking pendiente en DataStore, servicio muerto), al
+    // C1: si el conductor llegó desde la notificación de reanudación
+    // (TrackingResume; tracking pendiente en DataStore, servicio muerto), al
     // pasar a foreground se reanuda solo.
     //
     // UN SOLO intento por entrada a la pantalla: sin este guard, al tocar
     // "Detener" el flow de DataStore emite false unos milisegundos después
     // de que el servicio muere, y el efecto vería (intended=true, running=
     // false) y RELANZARÍA el tracking recién detenido.
-    var autoResumeDone by rememberSaveable { mutableStateOf(false) }
+    //
+    // remember y no rememberSaveable: si el sistema cerró la app, la pantalla
+    // vuelve con su estado guardado y es justo cuando hay que reanudar.
+    var autoResumeDone by remember { mutableStateOf(false) }
     LaunchedEffect(trackingIntended) {
         if (autoResumeDone) return@LaunchedEffect
         when {
@@ -965,12 +969,18 @@ fun TrackingScreen(
         // (Finalizar / Detener), este va delineado en rojo y no relleno, para
         // que no se confunda con el SOS.
         Row(Modifier.fillMaxWidth().height(60.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Pasada la confirmación, un SOS que sigue esperando el GPS se
-            // sigue mostrando "En cola · sin GPS": el botón no vuelve a
-            // reposo como si ya hubiera salido.
-            // Custodia: el SOS es silencioso, tampoco se muestra "En cola".
+            // Pasada la confirmación, un SOS sin ubicación se sigue mostrando
+            // ("Guardado" o "Salió · sin ubicación") hasta mandar una posición:
+            // el operador todavía no sabe dónde está el conductor.
+            // Custodia: el SOS es silencioso, tampoco se muestra.
             val shownSos = sosResult
-                ?: if (sosAwaitingFix && !isCustody) com.rusertech.mobile.data.repository.SosRepository.Result.QUEUED_NO_POSITION else null
+                ?: when (sosWithoutPosition.takeIf { !isCustody }) {
+                    com.rusertech.mobile.data.repository.EventRepository.SosWithoutPosition.UNSENT ->
+                        com.rusertech.mobile.data.repository.SosRepository.Result.QUEUED_NO_POSITION
+                    com.rusertech.mobile.data.repository.EventRepository.SosWithoutPosition.SENT ->
+                        com.rusertech.mobile.data.repository.SosRepository.Result.SENT_NO_POSITION
+                    null -> null
+                }
             val (sosLabel, sosHint) = sosButtonText(
                 shownSos, stringResource(R.string.sos_short), stringResource(R.string.sos_hold_short)
             )

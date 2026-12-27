@@ -61,6 +61,10 @@
     <string name="permission_background_banner">Sin \"Permitir todo el tiempo\", el seguimiento no se reanuda solo tras reiniciar el teléfono. Tocá para configurarlo.</string>
     <string name="resume_notification_title">Seguimiento pendiente de reanudar</string>
     <string name="resume_notification_text">Tocá para reanudar el seguimiento del vehículo.</string>
+    <string name="resume_channel_name">Seguimiento detenido</string>
+    <!-- Perfil de custodia: neutra y sin sonido (docs/PERFILES.md). -->
+    <string name="resume_notification_title_discreet">Servicio en pausa</string>
+    <string name="resume_notification_text_discreet">Tocá para continuar.</string>
     <string name="events_sos_hold">Mantené presionado 1 segundo</string>
     <string name="sos_short">SOS</string>
     <string name="sos_hold_short">Mantené 1 s</string>
@@ -69,8 +73,9 @@
     <string name="sos_saved_hint">sale con la red</string>
     <string name="sos_failed_short">Error</string>
     <string name="sos_failed_hint">reintentá</string>
-    <string name="sos_queued_short">En cola</string>
-    <string name="sos_queued_hint">sin GPS</string>
+    <string name="sos_queued_short">Guardado</string>
+    <string name="sos_sent_short">Salió</string>
+    <string name="sos_queued_hint">sin ubicación</string>
     <string name="sos_stale_hint">posición vieja</string>
     <string name="location_off_short">Ubicación apagada</string>
     <string name="location_off_banner">La ubicación del teléfono está APAGADA: no se registra el recorrido y un SOS no lleva tu posición actual. Tocá para activarla.</string>
@@ -93,4 +98,14 @@
     <string name="service_notification_text_discreet">En funcionamiento</string>
     <string name="error_invalid_dni">El documento debe tener entre 6 y 20 caracteres</string>
     <string name="error_invalid_plate">La patente debe tener entre 6 y 8 caracteres</string>
+    <string name="attachments_save_failed">No se pudo guardar la foto. Liberá espacio en el teléfono y tocá Enviar de nuevo. Si sigue igual, descartala y sacá otra.</string>
+    <string name="attachments_unreadable">No se pudo leer la foto. Descartala y sacala de nuevo.</string>
+    <plurals name="attachments_pending">
+        <item quantity="one">%d foto pendiente de subir</item>
+        <item quantity="other">%d fotos pendientes de subir</item>
+    </plurals>
+    <string name="splash_storage_error">No se pueden abrir los datos de la app. Mientras tanto no podés enviar un SOS desde acá: ante una emergencia, llamá al 911.\n\nLiberá espacio en el teléfono (fotos o videos) y volvé a intentar. Si sigue igual, avisá al operador.</string>
+    <string name="splash_contact_operator">Avisar al operador por WhatsApp</string>
+    <string name="splash_storage_whatsapp">Hola, la app no abre: dice que no puede abrir sus datos. ¿Qué hago?</string>
+    <string name="splash_retry">Volver a intentar</string>
 </resources>

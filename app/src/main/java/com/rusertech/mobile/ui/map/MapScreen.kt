@@ -215,12 +215,15 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                         // Trazo en Deep Space: contrasta sobre los tiles claros
                         // y reserva los acentos Tech Glow para posición,
                         // eventos y flechas de sentido.
-                        if (showTrail && trailPoints.size > 1) {
+                        // Sin los latidos: repiten una posición vieja (la de
+                        // ayer, en un arranque sin GPS) y no son recorrido.
+                        val route = trailPoints.filter { !it.isHeartbeat }
+                        if (showTrail && route.size > 1) {
                             val trail = Polyline(map)
                             // El TRAZO usa la geometría suavizada (solo
                             // presentación); flechas y marcadores usan los
                             // puntos CRUDOS: el recorrido es evidencia.
-                            trail.setPoints(TrailGeometry.smooth(trailPoints.map { it.point }))
+                            trail.setPoints(TrailGeometry.smooth(route.map { it.point }))
                             trail.outlinePaint.color = DeepSpaceTop.toArgb()
                             trail.outlinePaint.strokeWidth = 8f
                             trail.infoWindow = null
@@ -234,21 +237,21 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                                 map.context.resources, trailArrowBitmap()
                             )
                             var sinceArrowM = 0.0
-                            for (i in 1 until trailPoints.size) {
-                                sinceArrowM += trailPoints[i - 1].point.distanceToAsDouble(trailPoints[i].point)
+                            for (i in 1 until route.size) {
+                                sinceArrowM += route[i - 1].point.distanceToAsDouble(route[i].point)
                                 if (sinceArrowM >= TRAIL_ARROW_SPACING_M) {
                                     sinceArrowM = 0.0
                                     val arrow = Marker(map)
-                                    arrow.position = trailPoints[i].point
+                                    arrow.position = route[i].point
                                     arrow.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                                     arrow.icon = arrowIcon
                                     // bearingTo devuelve grados horarios desde el
                                     // norte; Marker.rotation gira antihorario →
                                     // signo invertido. Si en dispositivo las
                                     // flechas apuntan espejadas, es este signo.
-                                    arrow.rotation = -trailPoints[i - 1].point.bearingTo(trailPoints[i].point).toFloat()
+                                    arrow.rotation = -route[i - 1].point.bearingTo(route[i].point).toFloat()
                                     arrow.title = "Sentido de marcha"
-                                    arrow.snippet = formatEventTime(trailPoints[i].timestamp)
+                                    arrow.snippet = formatEventTime(route[i].timestamp)
                                     arrow.infoWindow = popup
                                     map.overlays.add(arrow)
                                 }
@@ -257,24 +260,24 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                             // Inicio del rastro y última posición registrada,
                             // cada uno con su fecha/hora.
                             val start = Marker(map)
-                            start.position = trailPoints.first().point
+                            start.position = route.first().point
                             start.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             start.icon = android.graphics.drawable.BitmapDrawable(
                                 map.context.resources, trailStartBitmap()
                             )
                             start.title = "Inicio del recorrido"
-                            start.snippet = formatEventTime(trailPoints.first().timestamp)
+                            start.snippet = formatEventTime(route.first().timestamp)
                             start.infoWindow = popup
                             map.overlays.add(start)
 
                             val last = Marker(map)
-                            last.position = trailPoints.last().point
+                            last.position = route.last().point
                             last.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                             last.icon = android.graphics.drawable.BitmapDrawable(
                                 map.context.resources, trailLastBitmap()
                             )
                             last.title = "Última posición"
-                            last.snippet = formatEventTime(trailPoints.last().timestamp)
+                            last.snippet = formatEventTime(route.last().timestamp)
                             // Tercera línea del popup: destaca que este es el
                             // dato más reciente, no un marcador más.
                             last.subDescription = "El punto más reciente del recorrido"

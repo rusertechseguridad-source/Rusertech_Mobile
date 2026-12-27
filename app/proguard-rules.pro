@@ -1,6 +1,6 @@
 # --- kotlinx-serialization (FIX-8) -----------------------------------------
-# Las @Serializable de los payloads (HubRawPayload, LoginRequest/Response,
-# CreateTripRequest, TripResponse, AttachmentUploadResponse) DEBEN sobrevivir
+# Las @Serializable de los payloads (IngestPoint, LoginRequest/Response,
+# CreateTripRequest, TripResponse) DEBEN sobrevivir
 # a la minificación: sin estas reglas, R8 elimina los serializers generados y
 # el login/ingest rompen SOLO en release — el tipo de bug que no se ve hasta
 # la build firmada.

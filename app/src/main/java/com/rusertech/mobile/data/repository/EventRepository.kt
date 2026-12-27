@@ -5,8 +5,6 @@ import com.rusertech.mobile.data.local.db.EventDao
 import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.UserPreferences
-import com.rusertech.mobile.data.remote.api.HubRawPayload
-import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.data.remote.sync.SyncScheduler
 import com.rusertech.mobile.domain.model.EventType
 import com.rusertech.mobile.domain.model.UserIdentity
@@ -15,47 +13,38 @@ import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-// OJO: jsonObject es una extensión del subpaquete .json — el comodín
-// kotlinx.serialization.* NO la cubre (familia de bugs de imports).
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
-import java.time.Instant
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Los eventos mobile se envían como puntos de telemetría con el campo Code
- * seteado al código del evento (MOB_SOS, MOB_CHKPT, etc.).
+ * Eventos de la app (MOB_SOS, MOB_CHKPT, etc.): se guardan primero en el
+ * teléfono y salen por `/ingest` ([IngestSender]).
  *
- * Política de posición (corrección de eventos 0,0):
+ * Política de posición (nunca un 0,0 inventado):
  *  1. Hay fix de GPS → se usa tal cual.
  *  2. No hay fix pero Room tiene una posición previa → se usa esa, con
- *     `staleLocation: true` (y su antigüedad) en el metadata.
- *  3. No hay NINGUNA posición → el evento se persiste con `awaitingFix = true`
- *     y queda ENCOLADO: el sync no lo envía hasta que el primer fix real
- *     complete sus coordenadas. Jamás se manda un evento con lat/lng 0,0
- *     (un SOS en el Golfo de Guinea no le sirve a nadie).
+ *     `staleLocation: true` (y su antigüedad) en el metadata y en `posAge`.
+ *  3. No hay NINGUNA posición → el evento sale igual, sin `lat`/`lon`
+ *     (Gustavo y Matías, 26/12/2026: un SOS no espera al GPS). Si el primer
+ *     fix llega antes de que salga, se completa.
  */
 @Singleton
 class EventRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val dao: EventDao,
     private val locationDao: LocationDao,
-    private val api: TrackingApi,
+    private val store: RecordStore,
     private val networkUtil: NetworkUtil,
     private val prefs: UserPreferences,
     private val ingestSender: IngestSender
 ) {
     // Evita consultar Room en cada punto de GPS: solo hay que resolver algo
-    // si de verdad se encoló un evento. null = desconocido (primer uso tras
-    // reiniciar el proceso: hay que mirar la base una vez).
+    // si de verdad se guardó un evento sin posición. null = desconocido
+    // (primer uso tras reiniciar el proceso: hay que mirar la base una vez).
     @Volatile
     private var hasAwaitingFix: Boolean? = null
 
@@ -87,32 +76,18 @@ class EventRepository @Inject constructor(
         // flota (0°N 0°E está en el océano).
         val hasFix = latitude != null && longitude != null &&
             !(latitude == 0.0 && longitude == 0.0)
-        // 1.2.0: seguimiento libre con viaje asignado por la API; patente y
-        // autorización de la fila (R1).
-        val rowTripId = tripId ?: identity.freeTripId
-        val rowPlate = identity.plate.ifBlank { null }
-        val rowAuthorization = identity.authorizationId
-        val rowDocument = identity.documentId.ifBlank { null }
-        val rowDriverState = prefs.driverStateSnapshot()
-
-        val entity: EventEntity
+        val now = System.currentTimeMillis()
+        var meta = metadata
         var position = SavedPosition.CURRENT
+        val lat: Double?
+        val lon: Double?
+        val ageSeconds: Long?
         if (hasFix) {
-            entity = EventEntity(
-                type = type.code,
-                latitude = latitude!!,
-                longitude = longitude!!,
-                timestamp = System.currentTimeMillis(),
-                notes = notes,
-                metadataJson = encodeMetadata(metadata),
-                tripId = rowTripId,
-                plate = rowPlate,
-                authorizationId = rowAuthorization,
-                documentId = rowDocument,
-                driverState = rowDriverState
-            )
+            lat = latitude
+            lon = longitude
+            ageSeconds = TrackingService.lastFixAgeSeconds() ?: 0L
         } else {
-            val lastKnown = locationDao.getMostRecent()
+            val lastKnown = locationDao.getMostRecent(prefs.lastForeignPositionId())
             if (lastKnown != null) {
                 // Última posición conocida + marca de posición vieja. La
                 // antigüedad se mide desde el fix GPS, no desde la fila: un
@@ -120,73 +95,74 @@ class EventRepository @Inject constructor(
                 // fix anterior. Si el servicio tiene en memoria un fix que
                 // ya no es reciente, también cuenta: el evento se marca
                 // viejo aunque la fila parezca nueva.
-                val nowMs = System.currentTimeMillis()
-                val roomAgeMs = lastKnown.fixTimeMs()?.let { nowMs - it }?.takeIf { it >= 0 }
+                val roomAgeMs = lastKnown.fixTimeMs()?.let { now - it }?.takeIf { it >= 0 }
                 val memory = TrackingService.lastLocation.value
-                val stale = staleMetadata(
-                    roomAgeMs = roomAgeMs,
-                    memoryAgeMs = memory?.let { TrackingService.fixAgeMs(it) },
-                    memoryPresent = memory != null
-                )
+                val memoryAgeMs = memory?.let { TrackingService.fixAgeMs(it) }
+                val stale = staleMetadata(roomAgeMs, memoryAgeMs, memoryPresent = memory != null)
                 if (stale.isNotEmpty()) position = SavedPosition.STALE
-                entity = EventEntity(
-                    type = type.code,
-                    latitude = lastKnown.latitude,
-                    longitude = lastKnown.longitude,
-                    timestamp = System.currentTimeMillis(),
-                    notes = notes,
-                    metadataJson = encodeMetadata(metadata + stale),
-                    tripId = rowTripId,
-                    plate = rowPlate,
-                    authorizationId = rowAuthorization,
-                    documentId = rowDocument,
-                    driverState = rowDriverState
-                )
+                meta = metadata + stale
+                lat = lastKnown.latitude
+                lon = lastKnown.longitude
+                ageSeconds = listOfNotNull(roomAgeMs, memoryAgeMs).maxOrNull()?.div(1000)
             } else {
-                // Sin ninguna posición previa: encolar hasta el primer fix.
-                val id = dao.insert(
-                    EventEntity(
-                        type = type.code,
-                        latitude = 0.0,   // placeholder — NUNCA se envía así
-                        longitude = 0.0,
-                        timestamp = System.currentTimeMillis(),
-                        notes = notes,
-                        metadataJson = encodeMetadata(metadata + ("queuedUntilFix" to "true")),
-                        tripId = rowTripId,
-                        awaitingFix = true,
-                        plate = rowPlate,
-                        authorizationId = rowAuthorization,
-                        documentId = rowDocument,
-                        driverState = rowDriverState
-                    )
-                )
-                hasAwaitingFix = true
-                onSaved?.invoke(SavedPosition.AWAITING_FIX)
-                return id
+                position = SavedPosition.NONE
+                meta = metadata + ("queuedUntilFix" to "true")
+                lat = null
+                lon = null
+                ageSeconds = null
             }
         }
 
-        val id = dao.insert(entity)
+        val entity = store.saveEvent(
+            EventEntity(
+                type = type.code,
+                latitude = lat ?: 0.0,   // sin posición: relleno local, no se envía
+                longitude = lon ?: 0.0,
+                timestamp = now,
+                notes = notes,
+                metadataJson = encodeMetadata(meta),
+                // 1.2.0: patente y autorización de la fila (R1).
+                tripId = tripId ?: identity.freeTripId,
+                awaitingFix = position == SavedPosition.NONE,
+                plate = identity.plate.ifBlank { null },
+                authorizationId = identity.authorizationId,
+                documentId = identity.documentId.ifBlank { null },
+                driverState = prefs.driverStateSnapshot()
+            ),
+            fixAgeSeconds = ageSeconds,
+            batteryPct = BatteryUtil.getLevel(context)
+        )
+        if (position == SavedPosition.NONE) hasAwaitingFix = true
         onSaved?.invoke(position)
-        if (identity.canSync) {
-            // P-13: se agenda ANTES del envío inmediato. Si el proceso muere
-            // con el envío colgado (mala señal, hasta ~90 s), el evento sale
-            // igual apenas haya red. Si el envío sale, el trabajo no encuentra
-            // nada pendiente (el servidor descarta un eventual duplicado).
-            SyncScheduler.enqueueSyncNow(context, urgent = type == EventType.SOS)
-            val sent = networkUtil.isOnline() && tryImmediateSend(identity, entity.copy(id = id))
-            // Si este envío salió, la red y el servidor andan: lo que quedó en
-            // cola de antes (por ejemplo, un SOS que esperaba el próximo
-            // reintento) sale ya, sin esperar el backoff.
-            if (sent && hasUnsentEvents()) SyncScheduler.enqueueSyncNow(context, urgent = true)
+        if (identity.deviceActivated) {
+            // P-13: se agenda ANTES del envío. Si el proceso muere con el
+            // envío colgado (mala señal), el evento sale igual apenas haya
+            // red. Si el envío sale, el trabajo no encuentra nada pendiente.
+            val urgent = type == EventType.SOS
+            SyncScheduler.enqueueSyncNow(context, urgent = urgent)
+            // El SOS sale primero y solo; el resto de la cola va después, en
+            // segundo plano, sin frenar a quien creó el evento.
+            val queueId = entity.queueId
+            if (urgent && queueId != null && networkUtil.isOnline()) {
+                // Ya está guardado: un error al enviarlo no puede mostrarse
+                // como "no se guardó". Queda en la cola.
+                try {
+                    ingestSender.sendUrgent(queueId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("EventRepository", "El SOS no salió en el acto: queda en la cola", e)
+                }
+            }
+            ingestSender.requestSend()
         }
-        return id
+        return entity.id
     }
 
     /**
-     * Llamar en cada fix de GPS (TrackingService ya lo hace): si hay eventos
-     * encolados sin posición, los completa con este fix y los despacha.
-     * Con el cache en memoria, el costo en el camino caliente es cero.
+     * Llamar en cada fix de GPS (TrackingService ya lo hace): completa los
+     * eventos guardados sin posición. Con el cache en memoria, el costo en el
+     * camino caliente es cero.
      */
     suspend fun onFixAvailable(identity: UserIdentity, latitude: Double, longitude: Double) {
         if (hasAwaitingFix == null) {
@@ -194,174 +170,61 @@ class EventRepository @Inject constructor(
         }
         if (hasAwaitingFix != true) return
 
-        val resolved = dao.resolveAwaitingFix(latitude, longitude)
+        val queueIds = store.resolveAwaitingFix(latitude, longitude)
         // Desconocido: el próximo fix vuelve a mirar la base. Escribir false
-        // acá podría pisar el true de un evento encolado en este instante.
+        // acá podría pisar el true de un evento guardado en este instante.
         hasAwaitingFix = null
-        if (resolved > 0 && identity.canSync) {
-            // P-25: el SyncWorker periódico puede no existir (seguimiento
-            // nunca iniciado en esta sesión) y tarda hasta 15 min. Se agenda
-            // antes de enviar, por si el proceso muere durante el envío.
-            // Urgente: lo que espera un fix es casi siempre un SOS.
-            SyncScheduler.enqueueSyncNow(context, urgent = true)
-            // Si otro envío tiene el candado, no se espera acá (este camino
-            // lo llama el servicio por cada fix): el trabajo único lo cubre.
-            if (identity.deviceActivated) {
-                if (networkUtil.isOnline()) ingestSender.requestSend()
-            } else if (networkUtil.isOnline() && !syncMutex.isLocked) syncPending(identity)
-        }
+        if (identity.deviceActivated) ingestSender.retryNow(queueIds)
     }
 
-    /** true si quedan eventos listos para enviar (con posición) sin enviar. */
+    /** true si quedan eventos sin enviar. */
     suspend fun hasUnsentEvents(): Boolean = dao.getUnsynced(1).isNotEmpty()
 
-    /** true si hay eventos guardados que esperan su primer fix de GPS. */
+    /** true si hay eventos guardados sin posición. */
     suspend fun hasAwaitingFix(): Boolean = dao.countAwaitingFix() > 0
 
-    /** true si hay un SOS guardado que espera su primer fix de GPS. */
-    suspend fun hasAwaitingSos(): Boolean = dao.countAwaitingSos() > 0
+    /** Estado de los SOS sin ubicación; null = ninguno, o ya se mandó una posición. */
+    enum class SosWithoutPosition { UNSENT, SENT }
 
-    /** Ídem, observable. */
-    fun observeSosAwaitingFix(): Flow<Boolean> = dao.observeAwaitingSos().map { it > 0 }
+    private fun sosState(minSynced: Int?) = when (minSynced) {
+        null -> null
+        0 -> SosWithoutPosition.UNSENT
+        else -> SosWithoutPosition.SENT
+    }
 
-    /** P-34: creación del evento con posición más viejo sin enviar (null = ninguno). */
-    fun observeOldestUnsent(): Flow<Long?> = dao.observeOldestUnsentTimestamp()
+    suspend fun sosWithoutPosition(): SosWithoutPosition? = sosState(dao.sosWithoutPosition())
+
+    /** Ídem, observable; en custodia, nunca: lo delataría en pantalla. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeSosWithoutPosition(): Flow<SosWithoutPosition?> = prefs.driverProfile.flatMapLatest { profile ->
+        if (profile == "custody") flowOf(null) else dao.observeSosWithoutPosition().map { sosState(it) }
+    }
+
+    /**
+     * P-34: creación del evento más viejo sin enviar (null = ninguno). En
+     * custodia no cuenta los SOS: un aviso en pantalla los delataría.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeOldestUnsent(): Flow<Long?> = prefs.driverProfile.flatMapLatest { profile ->
+        if (profile == "custody") dao.observeOldestUnsentVisible() else dao.observeOldestUnsentTimestamp()
+    }
+
+    /** Limpieza de lo ya enviado, sin necesidad de sesión. */
+    suspend fun purgeSent() = ingestSender.purgeIfDue()
 
     /** Ídem, lectura única. */
     suspend fun oldestUnsent(): Long? = dao.getOldestUnsentTimestamp()
 
-    // Un envío de la cola a la vez (SyncWorker periódico, trabajo único,
-    // pulsación del SOS): sin esto, dos llamadas simultáneas suben el mismo
-    // lote dos veces. El servidor descarta el duplicado, pero se paga en datos.
-    private val syncMutex = Mutex()
-
+    /** Envía todo lo pendiente ([IngestSender]). */
     suspend fun syncPending(identity: UserIdentity): Result<Int> = runCatching {
-        syncMutex.withLock { syncBatch(identity) }
+        if (identity.deviceActivated) ingestSender.sendAll() else 0
     }.onFailure { if (it is CancellationException) throw it }
-
-    private suspend fun syncBatch(identity: UserIdentity): Int {
-        if (!identity.canSync) return 0
-        if (identity.deviceActivated) return ingestSender.sendAll()
-        val pending = dao.getUnsynced(30)
-        if (pending.isEmpty()) return 0
-
-        // Enviar cada evento como un punto de telemetría con Code
-        val driverState = prefs.driverStateSnapshot()
-        // 1.2.0: un 422 con `index` descarta ese evento y el resto se reenvía
-        // en el acto (tope: un reenvío por evento del lote).
-        var batch = pending
-        var resends = 0
-        while (batch.isNotEmpty()) {
-        val response = api.ingestBatch(identity.apiKeyHeader, batch.map { it.toHubPayload(identity, driverState) })
-        when {
-            response.isSuccessful -> {
-                // Antes de marcar: la pantalla pasa de "sin enviar" a "salió
-                // con demora" sin un instante intermedio sin aviso.
-                noteDeliverySuccess(batch)
-                dao.markSynced(batch.map { it.id })
-                batch = emptyList()
-            }
-            // I4 — regla §3.1: un 422 NO se reintenta (mismo criterio que
-            // telemetría y fotos): cuarentena del lote para no trabar la cola.
-            // 1.2.0: con `index` se descarta solo ese evento (un SOS del mismo
-            // lote no se pierde) y el resto se reenvía enseguida.
-            response.code() == 422 -> {
-                val index = com.rusertech.mobile.util.BatchError.invalidIndex(response.errorBody()?.string(), batch.size)
-                val bad = if (index != null && resends < pending.size) listOf(batch[index]) else batch
-                dao.markSynced(bad.map { it.id })
-                android.util.Log.e(
-                    "EventRepository",
-                    "${bad.size} de ${batch.size} eventos DESCARTADOS por 422 (payload inválido para el backend). No se reintenta (§3.1)."
-                )
-                batch = batch - bad.toSet()
-                resends++
-            }
-            // Error del servidor, 401 o 429: el Result sale en failure para
-            // que el SyncWorker reintente con backoff (mismo criterio que la
-            // cola de puntos). Sin esto, el trabajo único de un SOS diferido
-            // terminaba en success y el SOS quedaba sin enviar.
-            // 403: clave revocada por el operador. No tiene sentido
-            // reintentar; el AuthInterceptor ya avisó para detener el
-            // seguimiento.
-            response.code() == 403 -> {
-                response.errorBody()?.close()
-                prefs.setEventSyncAuthFailed(true)
-                throw AccessRevokedException()
-            }
-            response.code() == 401 -> {
-                response.errorBody()?.close()
-                prefs.setEventSyncAuthFailed(true)
-                throw IllegalStateException("Sync de eventos falló con HTTP 401")
-            }
-            else -> {
-                response.errorBody()?.close()
-                throw IllegalStateException("Sync de eventos falló con HTTP ${response.code()}")
-            }
-        }
-        }
-        dao.purgeSynced(System.currentTimeMillis() - 7 * 86_400_000L)
-        return pending.size
-    }
 
     fun getRecent(): Flow<List<EventEntity>> = dao.getRecent()
     fun getUnsyncedCount(): Flow<Int> = dao.getUnsyncedCount()
 
     /** SOS sin enviar. */
     fun observeUnsentSosCount(): Flow<Int> = dao.observeUnsentSosCount()
-
-    /**
-     * true si el evento quedó enviado. Toma el mismo candado que la
-     * sincronización, para que el trabajo único agendado antes de este envío
-     * no suba el mismo evento otra vez, pero nunca lo espera:
-     * - un SOS sale igual sin candado: un duplicado es preferible a demorarlo
-     *   (la API anterior lo descartaba; el servidor propio, a confirmar en P-84);
-     * - cualquier otro evento, con el candado ocupado, queda para el trabajo
-     *   único ya agendado. Así el servicio no se frena detrás de un envío
-     *   lento con mala señal.
-     */
-    private suspend fun tryImmediateSend(identity: UserIdentity, entity: EventEntity): Boolean {
-        if (identity.deviceActivated) return sendOne(identity, entity)
-        if (syncMutex.tryLock()) {
-            try {
-                return sendOne(identity, entity)
-            } finally {
-                syncMutex.unlock()
-            }
-        }
-        return if (entity.type == EventType.SOS.code) sendOne(identity, entity) else false
-    }
-
-    /**
-     * 1.3.0, servidor propio: el evento sale con todo lo pendiente, en un lote
-     * ([IngestSender]). Un SOS con otro envío en curso sale solo, sin esperar.
-     */
-    private suspend fun sendOne(identity: UserIdentity, entity: EventEntity): Boolean {
-        if (!identity.deviceActivated) return sendOneLegacy(identity, entity)
-        // El SOS sale primero y solo (un pedido chico); el resto de la cola
-        // va después, en segundo plano. Otro evento sale con la cola, sin
-        // frenar a quien lo creó (el ciclo del GPS, la pantalla).
-        val sent = entity.type == EventType.SOS.code && ingestSender.sendEventUrgent(entity)
-        ingestSender.requestSend()
-        return sent
-    }
-
-    private suspend fun sendOneLegacy(identity: UserIdentity, entity: EventEntity): Boolean =
-        try {
-            val driverState = prefs.driverStateSnapshot()
-            val resp = api.ingest(identity.apiKeyHeader, entity.toHubPayload(identity, driverState))
-            if (resp.isSuccessful) {
-                noteDeliverySuccess(listOf(entity))
-                dao.markSynced(listOf(entity.id))
-            } else {
-                resp.errorBody()?.close()
-            }
-            resp.isSuccessful
-        } catch (_: Exception) {
-            false // lo reintenta la sincronización
-        }
-
-    private suspend fun noteDeliverySuccess(sent: List<EventEntity>) =
-        DeliveryNotes.onDelivered(prefs, sent)
 
     /** La API respondió 403 al sincronizar: la clave fue revocada. */
     class AccessRevokedException : IllegalStateException("Clave revocada (HTTP 403)")
@@ -372,8 +235,8 @@ class EventRepository @Inject constructor(
         CURRENT,
         /** Último punto guardado, más viejo: el evento lleva staleLocation. */
         STALE,
-        /** Sin ninguna posición: en cola hasta el primer fix. */
-        AWAITING_FIX
+        /** Sin ninguna posición: sale igual, sin ubicación. */
+        NONE
     }
 
     companion object {
@@ -423,42 +286,4 @@ class EventRepository @Inject constructor(
         kotlinx.serialization.json.Json.encodeToString(
             kotlinx.serialization.serializer(), metadata
         )
-
-    /** Convierte un EventEntity al formato HubRawPayload con el Code del evento. */
-    private fun EventEntity.toHubPayload(identity: UserIdentity, driverState: String?) = HubRawPayload(
-        userAvl = identity.avlUserCode,
-        asset = plate ?: identity.plate,
-        // Unificación MobileCode: SIEMPRE el avlUserCode que devolvió el login
-        // (antes iba el código de activación y el backend usaba otro valor).
-        mobileCode = identity.avlUserCode,
-        driverDni = documentId ?: identity.documentId,
-        latitude = latitude,
-        longitude = longitude,
-        date = Instant.ofEpochMilli(timestamp)
-            .atOffset(ZoneOffset.UTC)
-            .format(DateTimeFormatter.ISO_INSTANT),
-        speed = 0.0,
-        course = 0.0,
-        ignition = 1,
-        // Nivel de batería REAL al momento del envío —
-        // "le queda 8 %" es información accionable para el operador.
-        // (Nivel de envío, no de captura: EventEntity no tiene columna de
-        // batería y no amerita una migración; el desfasaje típico es de
-        // minutos y el dato sigue siendo operativamente útil.)
-        battery = BatteryUtil.getLevel(context).takeIf { it >= 0 },
-        code = type,  // MOB_SOS, MOB_CHKPT, MOB_COMM, MOB_INCIDENT, etc.
-        shipment = if (notes.isNotBlank()) notes else null,  // Notas van en Shipment
-        tripId = tripId,
-        authorizationId = authorizationId,
-        driverState = this.driverState ?: driverState,
-        // La metadata que la UI captura viaja como objeto JSON real
-        // dentro de raw_payload (ver la decisión documentada en HubRawPayload).
-        meta = parseMetadata(metadataJson)
-    )
-
-    /** Room guarda la metadata como string JSON; el payload la lleva como objeto. */
-    private fun parseMetadata(metadataJson: String): JsonObject? {
-        if (metadataJson.isBlank() || metadataJson == "{}") return null
-        return runCatching { Json.parseToJsonElement(metadataJson).jsonObject }.getOrNull()
-    }
 }

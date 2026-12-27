@@ -20,7 +20,6 @@ data class LoginRequest(
  */
 @Serializable
 data class OperationalConfigDto(
-    val heartbeatIntervalMinutes: Int? = null,
     val stopThresholdMinutes: Int? = null,
     val intervalMovingSeconds: Int? = null,
     val intervalIdleSeconds: Int? = null,

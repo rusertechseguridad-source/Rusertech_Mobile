@@ -6,7 +6,7 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "pending_locations",
-    indices = [Index(value = ["isSynced", "timestamp"]), Index(value = ["timestamp"])]
+    indices = [Index(value = ["isSynced", "timestamp"]), Index(value = ["timestamp"]), Index(value = ["queueId"])]
 )
 data class LocationEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -33,7 +33,10 @@ data class LocationEntity(
     // DNI del conductor al guardar la fila (no el del que esté activado al enviar).
     val documentId: String? = null,
     // Estado operativo declarado al guardar la fila (DriverState).
-    val driverState: String? = null
+    val driverState: String? = null,
+    // Fila de la cola `events` que lleva este registro al servidor. Al
+    // confirmarse el envío esa fila se borra y esta queda como enviada.
+    val queueId: Long? = null
 ) {
     /**
      * Instante del fix GPS de esta posición (ms UTC). En un punto normal es

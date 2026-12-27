@@ -53,6 +53,12 @@ class ActivationViewModel @Inject constructor(
     var isLoading by mutableStateOf(false); private set
     var message by mutableStateOf<String?>(null); private set
 
+    /** Activado sin `assetID`: el mensaje al operador pide un código nuevo. */
+    var missingAsset by mutableStateOf(false); private set
+
+    private suspend fun missingAssetMessage(): String? =
+        deviceRepository.missingAssetMessage().also { missingAsset = it != null }
+
     /** null = se está viendo; true = registrado, falta el token de /auth. */
     var registered by mutableStateOf<Boolean?>(null); private set
 
@@ -61,6 +67,8 @@ class ActivationViewModel @Inject constructor(
             registered = deviceRepository.needsAuthRetry()
             if (deviceRepository.consumeRevokedNotice()) {
                 message = "Tu operador desactivó este teléfono o le cambió el código. Pedile un código nuevo para seguir."
+            } else if (registered == false) {
+                message = missingAssetMessage()
             }
         }
     }
@@ -165,6 +173,7 @@ class ActivationViewModel @Inject constructor(
                     code = ""
                     savedState[KEY_CODE] = ""
                     codeError = null
+                    missingAssetMessage()
                     message = r.message
                 }
             }
@@ -179,7 +188,10 @@ class ActivationViewModel @Inject constructor(
             isLoading = true
             message = null
             when (deviceRepository.authenticate()) {
-                AuthOutcome.OK -> onDone()
+                AuthOutcome.OK -> {
+                    val missing = missingAssetMessage()
+                    if (missing == null) onDone() else { registered = false; message = missing }
+                }
                 AuthOutcome.OFFLINE -> message = "Sin conexión, probá de nuevo"
                 // El 401 ya borró el código: hay que cargar uno nuevo.
                 AuthOutcome.UNAUTHORIZED -> {

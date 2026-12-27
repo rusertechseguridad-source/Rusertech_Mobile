@@ -51,7 +51,9 @@ class LocationManager @Inject constructor(
     )
     val locations: SharedFlow<Location> = _locations.asSharedFlow()
     private var callback: LocationCallback? = null
-    private var currentInterval = config.intervalMovingMs
+    @Volatile private var currentInterval = config.intervalMovingMs
+    /** Cada cuánto se le pide un fix al GPS ahora. */
+    val intervalMs: Long get() = currentInterval
 
     // A2: estado del detector de movimiento para el intervalo adaptativo.
     private var lastFix: Location? = null
@@ -74,9 +76,11 @@ class LocationManager @Inject constructor(
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
                 if (shouldEmit(loc)) {
-                    _locations.tryEmit(loc)
+                    // El intervalo primero: quien recibe el fix decide si lo
+                    // guarda según cuándo llega el próximo.
                     adaptInterval(loc)
                     lastFix = loc
+                    _locations.tryEmit(loc)
                 }
             }
         }

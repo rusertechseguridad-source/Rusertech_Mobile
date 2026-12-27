@@ -18,6 +18,7 @@ import com.google.android.gms.tasks.CancellationTokenSource
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.di.ApplicationScope
 import com.rusertech.mobile.domain.model.EventType
+import com.rusertech.mobile.domain.model.LocationPoint
 import com.rusertech.mobile.domain.model.UserIdentity
 import com.rusertech.mobile.service.TrackingService
 import com.rusertech.mobile.util.BatteryUtil
@@ -47,6 +48,7 @@ import javax.inject.Singleton
 class SosRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val eventRepository: EventRepository,
+    private val locationRepository: LocationRepository,
     private val userRepository: UserRepository,
     private val prefs: UserPreferences,
     private val networkUtil: NetworkUtil,
@@ -67,8 +69,13 @@ class SosRepository @Inject constructor(
          * que no lo ubican donde está ahora.
          */
         SAVED_STALE,
-        /** Guardado SIN ninguna posición conocida: queda en cola hasta el primer fix. */
+        /**
+         * Guardado SIN ninguna posición conocida: sale igual, sin ubicación, y
+         * se pide un fix para mandarla apenas aparezca.
+         */
         QUEUED_NO_POSITION,
+        /** Ya salió, sin ubicación; se sigue buscando una para mandarla. */
+        SENT_NO_POSITION,
         /** No se pudo guardar en el teléfono: hay que volver a intentarlo. */
         FAILED
     }
@@ -158,12 +165,12 @@ class SosRepository @Inject constructor(
             onSaved = { position ->
                 // La vibración confirma un SOS ya guardado en el teléfono.
                 confirmByTouch(silent)
-                if (position == EventRepository.SavedPosition.AWAITING_FIX) {
+                if (position == EventRepository.SavedPosition.NONE) {
                     requestFixForQueuedSos(identity)
                 }
                 saved.complete(
                     when (position) {
-                        EventRepository.SavedPosition.AWAITING_FIX -> Result.QUEUED_NO_POSITION
+                        EventRepository.SavedPosition.NONE -> Result.QUEUED_NO_POSITION
                         EventRepository.SavedPosition.STALE -> Result.SAVED_STALE
                         EventRepository.SavedPosition.CURRENT ->
                             if (online) Result.SAVED else Result.SAVED_OFFLINE
@@ -183,15 +190,16 @@ class SosRepository @Inject constructor(
     private suspend fun reconfirm(previous: Result, identity: UserIdentity): Result {
         val online = networkUtil.isOnline()
         if (online) pushQueue(identity)
-        // P-17: el SOS que estaba en cola sin GPS pudo haber recibido ya su
-        // posición (fix único o seguimiento): entonces ya no está en cola.
-        // Se mira solo el SOS, no otros eventos que esperen posición.
-        val stillQueued = previous == Result.QUEUED_NO_POSITION && eventRepository.hasAwaitingSos()
-        if (stillQueued) requestFixForQueuedSos(identity)
-        return when (previous) {
-            Result.SAVED, Result.SAVED_OFFLINE -> if (online) Result.SAVED else Result.SAVED_OFFLINE
-            Result.QUEUED_NO_POSITION ->
-                if (stillQueued) previous else if (online) Result.SAVED else Result.SAVED_OFFLINE
+        // P-17: el SOS sin ubicación pudo haber salido, o haber recibido ya su
+        // posición (fix único o seguimiento). Se mira solo el SOS.
+        val noPosition = previous == Result.QUEUED_NO_POSITION || previous == Result.SENT_NO_POSITION
+        val state = if (noPosition) eventRepository.sosWithoutPosition() else null
+        if (state != null) requestFixForQueuedSos(identity)
+        return when {
+            state == EventRepository.SosWithoutPosition.UNSENT -> Result.QUEUED_NO_POSITION
+            state == EventRepository.SosWithoutPosition.SENT -> Result.SENT_NO_POSITION
+            noPosition || previous == Result.SAVED || previous == Result.SAVED_OFFLINE ->
+                if (online) Result.SAVED else Result.SAVED_OFFLINE
             else -> previous
         }
     }
@@ -219,12 +227,11 @@ class SosRepository @Inject constructor(
     }
 
     /**
-     * SOS en cola sin ninguna posición con el seguimiento detenido: ningún
-     * fix lo va a liberar, porque el servicio no está pidiendo ubicación. Se
-     * pide un fix único al sistema y, si llega, el SOS sale con esa posición
-     * (marcado queuedUntilFix: es la del primer GPS posterior al aviso). Con
-     * el seguimiento activo no hace falta: el servicio entrega cada fix a
-     * [EventRepository.onFixAvailable].
+     * SOS guardado sin ninguna posición con el seguimiento detenido: el SOS ya
+     * sale sin ubicación, pero nadie está pidiendo una. Se pide un fix único
+     * al sistema y, si llega, se manda como una posición más (y completa el
+     * SOS si todavía no había salido). Con el seguimiento activo no hace
+     * falta: el servicio manda cada posición.
      */
     @SuppressLint("MissingPermission") // se verifica el permiso antes de pedir el fix
     private fun requestFixForQueuedSos(identity: UserIdentity) {
@@ -257,6 +264,17 @@ class SosRepository @Inject constructor(
                 }
                 if (fix != null) {
                     eventRepository.onFixAvailable(identity, fix.latitude, fix.longitude)
+                    // El SOS pudo haber salido ya sin ubicación: esta posición
+                    // le dice al operador dónde está el conductor.
+                    locationRepository.saveLocation(identity, LocationPoint(
+                        latitude = fix.latitude, longitude = fix.longitude,
+                        accuracy = fix.accuracy, speed = fix.speed,
+                        heading = if (fix.hasBearing()) fix.bearing else 0f,
+                        altitude = fix.altitude,
+                        battery = BatteryUtil.getLevel(context),
+                        timestamp = TrackingService.fixTimestamp(fix, System.currentTimeMillis()),
+                        tripId = prefs.activeTrip.firstOrNull()?.tripId
+                    ))
                 } else {
                     Log.w("SosRepository", "Sin fix para el SOS en cola; se reintenta al volver a la pantalla o al activar la ubicación")
                 }
@@ -270,14 +288,14 @@ class SosRepository @Inject constructor(
     }
 
     /**
-     * Reintento del fix único para un SOS que sigue en cola sin posición con
+     * Reintento del fix único para un SOS sin ubicación, haya salido o no, con
      * el seguimiento detenido. Lo llama la pantalla principal al volver a
      * primer plano y cuando el conductor activa la ubicación del teléfono:
-     * siempre con la app en pantalla. Sin SOS en cola no hace nada.
+     * siempre con la app en pantalla. Sin un SOS así no hace nada.
      */
     suspend fun retryQueuedSos() {
         if (TrackingService.isRunning.value) return
-        if (!eventRepository.hasAwaitingFix()) return
+        if (!eventRepository.hasAwaitingFix() && eventRepository.sosWithoutPosition() == null) return
         val identity = userRepository.userIdentity.firstOrNull() ?: return
         requestFixForQueuedSos(identity)
     }

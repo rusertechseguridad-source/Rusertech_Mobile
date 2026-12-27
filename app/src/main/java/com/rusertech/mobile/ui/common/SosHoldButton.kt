@@ -45,10 +45,11 @@ private const val SOS_MAX_FONT_SCALE = 1.3f
 
 /**
  * true si el texto chico del botón es una advertencia que el conductor tiene
- * que notar: el SOS salió con una posición vieja o espera el GPS.
+ * que notar: el SOS tiene una posición vieja o no tiene ubicación.
  */
 fun sosHintIsWarning(result: SosRepository.Result?): Boolean =
-    result == SosRepository.Result.SAVED_STALE || result == SosRepository.Result.QUEUED_NO_POSITION
+    result == SosRepository.Result.SAVED_STALE || result == SosRepository.Result.QUEUED_NO_POSITION ||
+        result == SosRepository.Result.SENT_NO_POSITION
 
 /**
  * Texto principal y secundario del botón de pánico según el resultado del
@@ -66,6 +67,8 @@ fun sosButtonText(result: SosRepository.Result?, idleLabel: String, idleHint: St
             stringResource(R.string.sos_saved_short) to stringResource(R.string.sos_stale_hint)
         SosRepository.Result.QUEUED_NO_POSITION ->
             stringResource(R.string.sos_queued_short) to stringResource(R.string.sos_queued_hint)
+        SosRepository.Result.SENT_NO_POSITION ->
+            stringResource(R.string.sos_sent_short) to stringResource(R.string.sos_queued_hint)
         SosRepository.Result.FAILED ->
             stringResource(R.string.sos_failed_short) to stringResource(R.string.sos_failed_hint)
         SosRepository.Result.NO_IDENTITY, null -> idleLabel to idleHint

@@ -200,10 +200,10 @@ fun EventsScreen(onBack: () -> Unit, viewModel: EventsViewModel = hiltViewModel(
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.W600, color = TextPrimary)
             Spacer(Modifier.height(4.dp))
-            // B7: un evento encolado sin fix no tiene coordenadas reales aún —
+            // B7: un evento creado sin ninguna posición no tiene coordenadas reales —
             // mostrar la verdad en vez de "0.0000, 0.0000".
             Text(
-                if (event.awaitingFix) "$timeStr · Esperando ubicación"
+                if (event.awaitingFix) "$timeStr · Sin ubicación"
                 else "$timeStr · ${"%.4f".format(event.latitude)}, ${"%.4f".format(event.longitude)}",
                 fontSize = 12.sp, color = TextSecondary
             )

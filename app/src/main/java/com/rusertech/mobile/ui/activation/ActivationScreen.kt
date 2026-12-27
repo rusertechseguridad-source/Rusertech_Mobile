@@ -222,7 +222,10 @@ private fun ColumnScope.FormContent(viewModel: ActivationViewModel, onActivated:
         Spacer(Modifier.height(12.dp))
     }
     GradientButton("ACTIVAR", viewModel.canActivate, viewModel.isLoading) { viewModel.activate(onActivated) }
-    OperatorHelp("Hola, necesito el código de activación del teléfono.")
+    OperatorHelp(
+        if (viewModel.missingAsset) "Hola, la activación del teléfono quedó incompleta. Necesito un código NUEVO: el anterior ya no sirve."
+        else "Hola, necesito el código de activación del teléfono."
+    )
 }
 
 @Composable

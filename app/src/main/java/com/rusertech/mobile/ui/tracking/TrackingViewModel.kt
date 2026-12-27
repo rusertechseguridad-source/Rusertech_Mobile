@@ -122,9 +122,9 @@ class TrackingViewModel @Inject constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
-    /** true mientras haya un SOS guardado esperando su primer fix de GPS. */
-    val sosAwaitingFix = eventRepository.observeSosAwaitingFix()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    /** SOS sin ubicación, sin enviar o ya enviado; null = ninguno. */
+    val sosWithoutPosition = eventRepository.observeSosWithoutPosition()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     // Confirmación breve en el botón de pánico de la pantalla principal.
     private val _sosResult = MutableStateFlow<SosRepository.Result?>(null)
@@ -197,7 +197,7 @@ class TrackingViewModel @Inject constructor(
             prefs.setDriverState(newState.value)
 
             // Sin fix de GPS se pasa null: EventRepository usa la última
-            // posición conocida (staleLocation) o encola hasta el primer fix.
+            // posición conocida (staleLocation) o sale sin ubicación.
             // B6: el detalle (p. ej. lugar de la parada sanitaria) viaja en
             // metadata — el diccionario de códigos MOB_ no crece.
             // A1: fix reciente o null (el evento sale como posición vieja).

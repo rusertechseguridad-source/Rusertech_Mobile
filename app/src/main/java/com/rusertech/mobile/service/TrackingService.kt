@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -55,6 +57,7 @@ class TrackingService : Service() {
     private var collectJob: Job? = null
     private var authWatchJob: Job? = null
     private var authorizationWatchJob: Job? = null
+    private var presenceJob: Job? = null
     @Volatile private var stopping = false
     private var lastBatteryAlert = 0L
     // Configuración operativa vigente: snapshot tomado al INICIAR el tracking
@@ -97,14 +100,26 @@ class TrackingService : Service() {
     // OS; ahora los puntos quietos SÍ llegan para la lógica de paradas, pero
     // no se persiste cada uno).
     private var lastSaved: Location? = null
-    private var lastSavedAt = 0L
+    /**
+     * Instante del último registro (posición o latido), con el reloj
+     * monotónico: cambiar la hora del teléfono no puede cortar los registros.
+     */
+    @Volatile private var lastSavedAt = 0L
+    /** El último registro fue un latido: el próximo fix se guarda siempre. */
+    @Volatile private var lastWasHeartbeat = false
+    /**
+     * Un registro a la vez: la posición nueva, la alarma y el control con el
+     * teléfono despierto miran y corren [lastSavedAt] sin pisarse.
+     */
+    private val recordMutex = Mutex()
 
     companion object {
         const val ACTION_START = "com.rusertech.mobile.ACTION_START"
         const val ACTION_STOP = "com.rusertech.mobile.ACTION_STOP"
-        // Alarma exacta del heartbeat (única API que ejecuta en Doze).
-        const val ACTION_HEARTBEAT = "com.rusertech.mobile.ACTION_HEARTBEAT"
         private const val HEARTBEAT_REQUEST_CODE = 2
+        private const val WAKELOCK_MS = 30_000L
+        /** Espera mínima entre dos controles del reloj de registros. */
+        private const val PRESENCE_MIN_WAIT_MS = 1_000L
         // I5: radio del episodio de parada. 50 m > jitter típico de GPS
         // estacionado (incluso con precisión de 50 m aceptada por el filtro),
         // y un vehículo en marcha lo cruza en segundos aun a paso de hombre.
@@ -118,7 +133,7 @@ class TrackingService : Service() {
         // Evidencia de vehículo, calibrada con recorridos reales a pie y en auto:
         //  - Velocidad: 4 m/s (≈ 14 km/h) en dos fixes distintos seguidos.
         //    Caminando aparecen picos aislados de velocidad de hasta ~3 m/s.
-        //  - Desplazamiento: 200 m en la ventana de ~30 s (≈ 24 km/h de
+        //  - Desplazamiento: 200 m en la ventana de ~30 s (24 a 34 km/h de
         //    promedio) y más que la suma de precisiones. Caminando, los saltos
         //    de GPS llegan a ~150 m en 30 s.
         private const val VEHICLE_SPEED_MS = 4.0f
@@ -145,9 +160,31 @@ class TrackingService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val REVOKED_NOTIFICATION_ID = 1002
         private const val CREDENTIAL_WARNING_NOTIFICATION_ID = 1003
-        // Público: BootReceiver postea su notificación de reanudación en este
-        // mismo canal (C1) y puede correr antes de que el servicio exista.
+        // Público: TrackingResume lo usa para el pedido discreto de reanudar.
         const val CHANNEL_ID = "rusertech_tracking_channel"
+        /** Hora del último registro guardado en esta sesión, con o sin posición (métricas). */
+        private val _lastRecordAt = MutableStateFlow<Long?>(null)
+        val lastRecordAt: StateFlow<Long?> = _lastRecordAt.asStateFlow()
+        /**
+         * Detenido a propósito en este proceso. La intención se guarda en
+         * segundo plano: hasta que se escriba, una alarma rezagada no puede
+         * tomar la detención por un cierre del sistema.
+         */
+        @Volatile private var stoppedOnPurpose = false
+
+        /** Servicio vivo en este proceso; null si no hay (se limpia en onDestroy). */
+        @Volatile private var instance: TrackingService? = null
+
+        /** true si no hay un seguimiento en marcha ni uno detenido a propósito. */
+        fun canResume(): Boolean = !stoppedOnPurpose && instance?.isActiveOrStarting() != true
+
+        /** Alarma del latido: true si la tomó un seguimiento en marcha. */
+        fun deliverHeartbeatAlarm(): Boolean {
+            val service = instance ?: return false
+            if (!_isRunning.value) return false
+            service.onHeartbeatAlarm()
+            return true
+        }
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
         private val _lastLocation = MutableStateFlow<Location?>(null)
@@ -173,6 +210,9 @@ class TrackingService : Service() {
             val fresh = isFixFresh(location.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos(), maxAgeMs)
             return if (fresh) location else null
         }
+
+        /** Antigüedad en segundos del último fix recibido; null si no hay o no se conoce. */
+        fun lastFixAgeSeconds(): Long? = _lastLocation.value?.let { fixAgeMs(it) }?.div(1000)
 
         /**
          * true si el fix tomado en [fixElapsedNs] tiene a lo sumo [maxAgeMs]
@@ -231,18 +271,75 @@ class TrackingService : Service() {
         when (intent?.action) {
             ACTION_START -> start()
             ACTION_STOP -> stop()
-            ACTION_HEARTBEAT -> onHeartbeatAlarm()
+            // El sistema recreó el servicio después de matar el proceso.
+            else -> resumeAfterKill(startId)
         }
         return START_STICKY
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    private fun isActiveOrStarting() = _isRunning.value || collectJob?.isActive == true
+
+    /** Wakelock corto, siempre con tope: jamás uno permanente. */
+    private fun shortWakeLock(tag: String): PowerManager.WakeLock =
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rusertech:$tag")
+            .apply { setReferenceCounted(false); acquire(WAKELOCK_MS) }
+
+    private fun release(wl: PowerManager.WakeLock) { if (wl.isHeld) wl.release() }
+
+    /**
+     * El proceso murió con el seguimiento en curso (falta de memoria, cierre
+     * del fabricante) y el sistema recreó el servicio. Se retoma; si Android
+     * no lo permite en segundo plano, se le pide al conductor.
+     */
+    private fun resumeAfterKill(startId: Int) {
+        if (isActiveOrStarting()) return
+        if (stoppedOnPurpose) { stopSelf(startId); return }
+        if (!serviceScope.isActive) serviceScope = newScope()
+        val wl = shortWakeLock("resume")
+        serviceScope.launch {
+            val decision = TrackingResume.decide(this@TrackingService, userPreferences)
+            val ask = withContext(Dispatchers.Main) {
+                // Entre tanto pudo llegar un inicio o una detención.
+                if (isActiveOrStarting()) return@withContext false
+                if (decision == TrackingResume.Decision.NOTHING || stoppedOnPurpose) { stopSelf(startId); return@withContext false }
+                if (decision == TrackingResume.Decision.START) try {
+                    start()
+                    android.util.Log.i("TrackingService", "Seguimiento retomado después de un cierre del sistema")
+                    return@withContext false
+                } catch (e: RuntimeException) {
+                    // Android 12+: arranque en segundo plano no permitido
+                    // (IllegalStateException); 14+: sin permiso (SecurityException).
+                    android.util.Log.w("TrackingService", "El sistema no dejó retomar el seguimiento", e)
+                }
+                true
+            }
+            if (ask) {
+                TrackingResume.askDriver(this@TrackingService, userPreferences)
+                // Con el servicio detenido, la alarma pendiente todavía puede
+                // retomarlo (HeartbeatReceiver).
+                withContext(Dispatchers.Main) { stopSelf(startId) }
+            }
+        }.invokeOnCompletion { release(wl) }
+    }
+
     private fun start() {
         stopping = false
+        stoppedOnPurpose = false
         if (!serviceScope.isActive) serviceScope = newScope()
         _accessRevoked.value = false
         _credentialWarning.value = false
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.service_notification_text_active)))
+        TrackingResume.clearRequest(this)
+        // Hasta dejar programada la primera alarma: si el teléfono se duerme
+        // antes, nada lo volvería a despertar.
+        val startWakeLock = shortWakeLock("start")
 
         // Sección 10.1: escucha revocación (403) y advertencia de credenciales (401)
         // durante toda la vida del servicio — son dos reacciones distintas.
@@ -272,99 +369,144 @@ class TrackingService : Service() {
 
         collectJob?.cancel()
         collectJob = serviceScope.launch {
-            val startIdentity = userPreferences.snapshot()
-            identity = startIdentity
-            if (startIdentity == null) { stopSelf(); return@launch }
-            // 1.2.0: teléfono activado sin código de viaje canjeado: no hay
-            // patente que reportar. Se apaga la intención para que el
-            // arranque automático no lo reintente.
-            if (!startIdentity.canTrack) {
-                userPreferences.setTracking(false)
-                stopSelf()
-                return@launch
-            }
-            // 1.2.0: la identidad se toma una vez, acá. Si la autorización
-            // guardada deja de ser la de esta identidad (cierre del operador
-            // visto al abrir la app, otro código), se detiene: seguir grabaría
-            // el recorrido con la patente y la autorización anteriores (R1).
-            // Se compara contra la identidad de arranque, no contra el primer
-            // valor observado: un cambio entre ambas lecturas también cuenta.
-            if (startIdentity.deviceActivated) {
-                authorizationWatchJob?.cancel()
-                authorizationWatchJob = serviceScope.launch {
-                    userPreferences.authorization
-                        .map { it?.id to it?.plate }
-                        .distinctUntilChanged()
-                        .collect { (id, plate) ->
-                            if (id != startIdentity.authorizationId || plate != startIdentity.plate) {
-                                android.util.Log.w("TrackingService", "La autorización cambió con el servicio en marcha: se detiene")
-                                mainHandler.post { stop() }
-                            }
-                        }
+            try {
+                val startIdentity = userPreferences.snapshot()
+                identity = startIdentity
+                if (startIdentity == null) { stopSelf(); return@launch }
+                // 1.2.0: teléfono activado sin código de viaje canjeado: no hay
+                // patente que reportar. Se apaga la intención para que el
+                // arranque automático no lo reintente.
+                if (!startIdentity.canTrack) {
+                    userPreferences.setTracking(false)
+                    stopSelf()
+                    return@launch
                 }
+                // 1.2.0: la identidad se toma una vez, acá. Si la autorización
+                // guardada deja de ser la de esta identidad (cierre del operador
+                // visto al abrir la app, otro código), se detiene: seguir grabaría
+                // el recorrido con la patente y la autorización anteriores (R1).
+                // Se compara contra la identidad de arranque, no contra el primer
+                // valor observado: un cambio entre ambas lecturas también cuenta.
+                if (startIdentity.deviceActivated) {
+                    authorizationWatchJob?.cancel()
+                    authorizationWatchJob = serviceScope.launch {
+                        userPreferences.authorization
+                            .map { it?.id to it?.plate }
+                            .distinctUntilChanged()
+                            .collect { (id, plate) ->
+                                if (id != startIdentity.authorizationId || plate != startIdentity.plate) {
+                                    android.util.Log.w("TrackingService", "La autorización cambió con el servicio en marcha: se detiene")
+                                    mainHandler.post { stop() }
+                                }
+                            }
+                    }
+                }
+                userPreferences.setTracking(true)
+                _isRunning.value = true
+                // Configuración operativa: del backend (último login) o defaults.
+                config = userPreferences.operationalConfigSnapshot()
+                // Estado limpio de detección por arranque (el objeto Service puede
+                // reutilizarse entre start/stop). lastSavedAt arranca en "ahora":
+                // es la línea base del reloj de silencio del heartbeat.
+                vehicleStoppedSince = 0L; stopEventSent = false; wasDeclared = false; movingSince = 0L
+                stopAnchor = null; lastMovementPoint = null; lastSaved = null; lastWasHeartbeat = false
+                declaredStopAnchor = null; vehicleWindow.clear(); previousFixVehicleSpeed = false; previousFixElapsedNs = 0L
+                lastSavedAt = SystemClock.elapsedRealtime()
+                _sessionDistanceM.value = 0f  // B4: distancia por sesión
+                locationManager.startUpdates(config)
+                scheduleHeartbeatAlarm()
+                startPresenceCheck()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Base sin espacio o permiso quitado justo ahora: sin seguimiento
+                // y con aviso, en vez de cerrar la app en cada reintento.
+                android.util.Log.e("TrackingService", "No se pudo iniciar el seguimiento", e)
+                _isRunning.value = false
+                TrackingResume.askDriver(this@TrackingService, userPreferences)
+                mainHandler.post { locationManager.stopUpdates(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+                return@launch
+            } finally {
+                release(startWakeLock)
             }
-            userPreferences.setTracking(true)
-            _isRunning.value = true
-            // Configuración operativa: del backend (último login) o defaults.
-            config = userPreferences.operationalConfigSnapshot()
-            // Estado limpio de detección por arranque (el objeto Service puede
-            // reutilizarse entre start/stop). lastSavedAt arranca en "ahora":
-            // es la línea base del reloj de silencio del heartbeat.
-            vehicleStoppedSince = 0L; stopEventSent = false; wasDeclared = false; movingSince = 0L
-            stopAnchor = null; lastMovementPoint = null; lastSaved = null
-            declaredStopAnchor = null; vehicleWindow.clear(); previousFixVehicleSpeed = false; previousFixElapsedNs = 0L
-            lastSavedAt = System.currentTimeMillis()
-            _sessionDistanceM.value = 0f  // B4: distancia por sesión
-            locationManager.startUpdates(config)
-            scheduleHeartbeatAlarm()
 
             locationManager.locations.collect { location ->
-                _lastLocation.value = location
-                val id = identity ?: return@collect
-                val currentTrip = userPreferences.activeTrip.firstOrNull()
-
-                // Corrección eventos 0,0: si algún evento quedó encolado sin
-                // posición, este fix lo completa y lo despacha.
-                eventRepository.onFixAvailable(id, location.latitude, location.longitude)
-
-                // Filtro de persistencia (antes era el filtro de desplazamiento
-                // del OS): se guarda si se movió, si va a velocidad de marcha o
-                // al completarse un intervalo idle sin guardar. Un vehículo
-                // parado genera ~1 punto/min, no uno por callback.
-                val now = System.currentTimeMillis()
-                val moved = lastSaved?.let { it.distanceTo(location) >= config.minDisplacementMeters } ?: true
-                val shouldSave = moved ||
-                    (location.hasSpeed() && location.speed >= LocationManager.SPEED_THRESHOLD_MS) ||
-                    now - lastSavedAt >= config.intervalIdleMs
-                if (shouldSave) {
-                    // B4: acumular distancia entre puntos persistidos consecutivos.
-                    lastSaved?.let { prev ->
-                        if (moved) _sessionDistanceM.value += prev.distanceTo(location)
-                    }
-                    val point = LocationPoint(
-                        latitude = location.latitude, longitude = location.longitude,
-                        accuracy = location.accuracy, speed = location.speed,
-                        heading = if (location.hasBearing()) location.bearing else 0f,
-                        altitude = location.altitude,
-                        battery = BatteryUtil.getLevel(this@TrackingService),
-                        // Hora del fix (GPS), no la del procesamiento: el
-                        // recorrido es evidencia y cada punto lleva el
-                        // instante en que se midió.
-                        timestamp = fixTimestamp(location, now),
-                        tripId = currentTrip?.tripId
-                    )
-                    locationRepository.saveLocation(id, point)
-                    lastSaved = location
-                    lastSavedAt = now
-                    // Cada punto persistido corre la alarma del heartbeat:
-                    // semántica de reloj de silencio, no de tick ciego.
-                    scheduleHeartbeatAlarm()
-                    updateNotification(point.speedKmh().toInt())
+                // Un error al guardar (memoria llena) no puede cortar el
+                // seguimiento: se registra y sigue con el próximo fix.
+                try {
+                    onLocation(location)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("TrackingService", "No se pudo registrar la posición", e)
                 }
-                checkAutoEvents(location, id, currentTrip?.tripId)
             }
         }
+        // Si se cancela antes de empezar, el finally no llega a correr.
+        collectJob?.invokeOnCompletion { release(startWakeLock) }
         scheduleSyncWork()
+    }
+
+    /** Un fix del GPS: se guarda si corresponde y se miran paradas y avisos. */
+    private suspend fun onLocation(location: Location) {
+        _lastLocation.value = location
+        val id = identity ?: return
+        val currentTrip = userPreferences.activeTrip.firstOrNull()
+
+        // Corrección eventos 0,0: si algún evento quedó encolado sin
+        // posición, este fix lo completa y lo despacha.
+        try {
+            eventRepository.onFixAvailable(id, location.latitude, location.longitude)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // El recorrido se guarda igual.
+            android.util.Log.e("TrackingService", "No se pudieron completar los eventos sin posición", e)
+        }
+
+        // Filtro de persistencia (antes era el filtro de desplazamiento
+        // del OS): se guarda si se movió, si va a velocidad de marcha o
+        // al completarse un intervalo idle sin guardar. Un vehículo
+        // parado genera un punto por intervalo.
+        val now = System.currentTimeMillis()
+        val moved = lastSaved?.let { it.distanceTo(location) >= config.minDisplacementMeters } ?: true
+        recordMutex.withLock {
+            // Fused entrega dos veces el mismo fix al cambiar el
+            // intervalo: no es una posición nueva.
+            val repeated = lastSaved?.elapsedRealtimeNanos == location.elapsedRealtimeNanos
+            val shouldSave = !repeated && RecordPolicy.shouldSave(
+                moving = moved || (location.hasSpeed() && location.speed >= LocationManager.SPEED_THRESHOLD_MS),
+                elapsedMs = SystemClock.elapsedRealtime() - lastSavedAt,
+                samplingMs = locationManager.intervalMs,
+                afterHeartbeat = lastWasHeartbeat
+            )
+            if (shouldSave) {
+                // B4: acumular distancia entre puntos persistidos consecutivos.
+                lastSaved?.let { prev ->
+                    if (moved) _sessionDistanceM.value += prev.distanceTo(location)
+                }
+                val point = LocationPoint(
+                    latitude = location.latitude, longitude = location.longitude,
+                    accuracy = location.accuracy, speed = location.speed,
+                    heading = if (location.hasBearing()) location.bearing else 0f,
+                    altitude = location.altitude,
+                    battery = BatteryUtil.getLevel(this@TrackingService),
+                    // Hora del fix (GPS), no la del procesamiento: el
+                    // recorrido es evidencia y cada punto lleva el
+                    // instante en que se midió.
+                    timestamp = fixTimestamp(location, now),
+                    tripId = currentTrip?.tripId
+                )
+                locationRepository.saveLocation(id, point)
+                lastSaved = location
+                markRecorded(now, heartbeat = false)
+                // Cada punto persistido corre la alarma del heartbeat:
+                // semántica de reloj de silencio, no de tick ciego.
+                scheduleHeartbeatAlarm()
+                updateNotification(point.speedKmh().toInt())
+            }
+        }
+        checkAutoEvents(location, id, currentTrip?.tripId)
     }
 
     /**
@@ -567,42 +709,80 @@ class TrackingService : Service() {
         declaredStopAnchor = null
     }
 
+    /** Se guardó un registro: el reloj de silencio vuelve a cero. */
+    private fun markRecorded(nowMs: Long, heartbeat: Boolean) {
+        lastSavedAt = SystemClock.elapsedRealtime()
+        lastWasHeartbeat = heartbeat
+        _lastRecordAt.value = nowMs
+    }
+
     /**
-     * Heartbeat de presencia (con el tracking activo, nunca más de
-     * heartbeatIntervalMinutes sin al menos un punto persistido).
+     * Control del reloj de silencio con el teléfono despierto. La alarma
+     * exacta puede atrasarse (el sistema la limita, o falta el permiso); este
+     * ciclo cubre esos casos y no gasta nada con el procesador dormido.
+     */
+    private fun startPresenceCheck() {
+        presenceJob?.cancel()
+        presenceJob = serviceScope.launch {
+            while (true) {
+                val wait = lastSavedAt + OperationalConfig.RECORD_INTERVAL_MS - SystemClock.elapsedRealtime()
+                delay(wait.coerceAtLeast(PRESENCE_MIN_WAIT_MS))
+                try {
+                    identity?.let { if (recordIfSilent(it)) scheduleHeartbeatAlarm() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("TrackingService", "No se pudo guardar el latido", e)
+                    delay(OperationalConfig.RECORD_INTERVAL_MS)
+                }
+            }
+        }
+    }
+
+    /** Guarda un latido si pasaron 30 s sin ningún registro. true si lo guardó. */
+    private suspend fun recordIfSilent(id: UserIdentity): Boolean = recordMutex.withLock {
+        if (SystemClock.elapsedRealtime() - lastSavedAt < OperationalConfig.RECORD_INTERVAL_MS) return@withLock false
+        emitHeartbeat(id)
+        true
+    }
+
+    /**
+     * Heartbeat de presencia: con el tracking activo, nunca más de
+     * [OperationalConfig.RECORD_INTERVAL_MS] (30 s) sin un registro.
      *
      * Con fixes fluyendo, el filtro de persistencia ya guarda al menos un
      * punto por intervalo idle y la alarma se corre antes de disparar. El
      * heartbeat cubre el caso restante: ningún fix pasa el filtro de
-     * precisión durante minutos (interior, garaje, cañón urbano) y la
-     * plataforma dejaría de ver al vehículo sin saber si es señal o abandono.
+     * precisión (interior, garaje, cañón urbano) y la plataforma dejaría de
+     * ver al vehículo sin saber si es señal o abandono.
      *
      * POR QUÉ AlarmManager y no delay(): delay() no despierta el CPU. Con el
      * teléfono quieto y la pantalla apagada, Doze suspende el procesador y
      * el timer queda congelado hasta que el dispositivo despierte por otra
      * razón — que es exactamente el escenario del heartbeat (conductor
      * esperando en un depósito). El Foreground Service mantiene vivo el
-     * PROCESO, no impide la suspensión del CPU. setExactAndAllowWhileIdle es
-     * la única API con ejecución garantizada en Doze.
+     * PROCESO, no impide la suspensión del CPU. setExactAndAllowWhileIdle
+     * despierta el teléfono aun en Doze.
      *
      * Límites conocidos, NO son bugs:
-     *  - En Doze profundo el sistema limita las alarmas exactas a ~1 cada
-     *    9 minutos por app: con el default de 5 minutos, el intervalo real
-     *    puede estirarse hasta ese ritmo. Aceptable y muy superior a un
-     *    timer congelado.
-     *  - Sin el permiso SCHEDULE_EXACT_ALARM (revocable por el usuario en
-     *    Android 12+, denegado por defecto al instalar en 14+), se cae a
-     *    setAndAllowWhileIdle: inexacta pero también ejecuta en Doze, con
-     *    ventanas de batching del sistema.
+     *  - En Doze el sistema limita las alarmas: hasta Android 11, ~1 cada 9
+     *    minutos; desde Android 12, por cuota horaria (ver
+     *    [RecordPolicy.alarmIntervalMs]). Los 30 s se estiran a ese ritmo:
+     *    aceptado por Gustavo el 26/12/2026. Con la batería "Sin
+     *    restricciones" no hay cuota.
+     *  - Sin el permiso SCHEDULE_EXACT_ALARM (en Android 14+ viene denegado),
+     *    se cae a setAndAllowWhileIdle: inexacta, también ejecuta en Doze.
      *
      * NO usar un wakelock permanente como alternativa: resolvería el timer a
      * costa de la batería, y el consumo por hora medido en campo es una de
      * las mejores cualidades del producto.
      */
     private fun heartbeatPendingIntent(): PendingIntent =
-        PendingIntent.getService(
+        PendingIntent.getBroadcast(
             this, HEARTBEAT_REQUEST_CODE,
-            Intent(this, TrackingService::class.java).apply { action = ACTION_HEARTBEAT },
+            // Prioridad de primer plano: la cola común la comparten todas las
+            // apps y puede demorar la entrega.
+            Intent(this, HeartbeatReceiver::class.java).addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -613,17 +793,21 @@ class TrackingService : Service() {
      * heartbeat, así la alarma solo dispara tras un intervalo completo SIN
      * puntos.
      */
-    private fun scheduleHeartbeatAlarm(fromMs: Long = lastSavedAt) {
-        // Piso de 1 s en el futuro: una base vieja (p. ej. sin posición que
-        // reportar) no puede producir una alarma que dispare en loop.
-        val at = maxOf(fromMs + config.heartbeatIntervalMs, System.currentTimeMillis() + 1_000L)
+    private fun scheduleHeartbeatAlarm() {
+        if (stopping) return
         val am = getSystemService(AlarmManager::class.java)
+        val atLeastS = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val canBeExact = !atLeastS || am.canScheduleExactAlarms()
+        val power = getSystemService(PowerManager::class.java)
+        val quotaApplies = atLeastS && power.isDeviceIdleMode && !power.isIgnoringBatteryOptimizations(packageName)
+        val interval = RecordPolicy.alarmIntervalMs(quotaApplies, canBeExact)
+        val now = SystemClock.elapsedRealtime()
+        // Ya vencida (falló el guardado): un intervalo completo desde ahora,
+        // para no despertar el teléfono en un bucle.
+        val at = (lastSavedAt + interval).takeIf { it > now } ?: (now + interval)
         val pi = heartbeatPendingIntent()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        } else {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        }
+        if (canBeExact) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+        else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
     }
 
     private fun cancelHeartbeatAlarm() {
@@ -637,42 +821,37 @@ class TrackingService : Service() {
      * camino. 30 s de tope — jamás un wakelock permanente.
      */
     private fun onHeartbeatAlarm() {
-        if (!_isRunning.value) {
-            // Alarma rezagada tras un stop (o el sistema recreó el servicio
-            // solo para entregarla): no hay nada que emitir ni reprogramar.
-            stopSelf()
-            return
-        }
         val id = identity ?: return
-        val wl = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rusertech:heartbeat")
-        wl.acquire(30_000L)
+        val wl = shortWakeLock("heartbeat")
         serviceScope.launch {
             try {
-                val due = System.currentTimeMillis() - lastSavedAt >= config.heartbeatIntervalMs
-                if (due && !emitHeartbeat(id)) {
-                    // Sin ninguna posición que reportar (instalación que jamás
-                    // obtuvo un fix): próxima ventana completa desde ahora.
-                    scheduleHeartbeatAlarm(fromMs = System.currentTimeMillis())
-                } else {
-                    // emitHeartbeat corrió lastSavedAt; si no estaba vencida
-                    // (un punto llegó en el medio), se reprograma desde él.
-                    scheduleHeartbeatAlarm()
-                }
+                recordIfSilent(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("TrackingService", "Falló el latido", e)
             } finally {
-                if (wl.isHeld) wl.release()
+                // Siempre queda una próxima alarma, aunque falle el guardado.
+                scheduleHeartbeatAlarm()
             }
+            // Con el teléfono dormido, el envío tiene que terminar antes de
+            // soltar el procesador. También si el latido ya estaba guardado.
+            locationRepository.sendNow(id)
+        }.invokeOnCompletion {
+            // Acá y no en un finally: si el scope se cancela antes de que
+            // arranque la corrutina, el finally no llega a correr.
+            release(wl)
         }
     }
 
-    /** @return false si no existe ninguna posición conocida para reportar. */
-    private suspend fun emitHeartbeat(id: UserIdentity): Boolean {
+    /** Latido con la última posición conocida; sin ninguna, sale sin posición. */
+    private suspend fun emitHeartbeat(id: UserIdentity) {
         val now = System.currentTimeMillis()
         val tripId = userPreferences.activeTrip.firstOrNull()?.tripId
 
-        // Fuente: último punto persistido en memoria; si el servicio recién
-        // arranca sin fix, la última posición que quedó en Room.
-        val source = lastSaved ?: _lastLocation.value
+        // Fuente: el último fix recibido; si el servicio recién arranca sin
+        // fix, la última posición que quedó en Room.
+        val source = _lastLocation.value ?: lastSaved
         val point = if (source != null) {
             LocationPoint(
                 latitude = source.latitude, longitude = source.longitude,
@@ -693,7 +872,12 @@ class TrackingService : Service() {
                 fixAgeSeconds = fixAgeMs(source)?.div(1000)
             )
         } else {
-            val lastKnown = locationRepository.lastKnownPoint() ?: return false
+            val lastKnown = locationRepository.lastKnownPoint()
+            if (lastKnown == null) {
+                locationRepository.savePresenceWithoutPosition(now)
+                markRecorded(now, heartbeat = true)
+                return
+            }
             LocationPoint(
                 latitude = lastKnown.latitude, longitude = lastKnown.longitude,
                 accuracy = lastKnown.accuracy, speed = 0f, heading = 0f,
@@ -709,8 +893,7 @@ class TrackingService : Service() {
             )
         }
         locationRepository.saveLocation(id, point)
-        lastSavedAt = now
-        return true
+        markRecorded(now, heartbeat = true)
     }
 
     private fun stop() {
@@ -718,6 +901,7 @@ class TrackingService : Service() {
         // pueden llegar casi juntos.
         if (stopping) return
         stopping = true
+        stoppedOnPurpose = true
         locationManager.stopUpdates()
         _isRunning.value = false; _lastLocation.value = null
         // I1 SIN runBlocking. La garantía de I1 es que esta escritura NO
@@ -740,18 +924,19 @@ class TrackingService : Service() {
             userPreferences.setTrailClearedAt(System.currentTimeMillis())
         }
         cancelHeartbeatAlarm()
-        collectJob?.cancel(); authWatchJob?.cancel(); authorizationWatchJob?.cancel()
+        collectJob?.cancel(); authWatchJob?.cancel(); authorizationWatchJob?.cancel(); presenceJob?.cancel()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         locationManager.stopUpdates()
         if (serviceScope.isActive) serviceScope.cancel()
         // La alarma del heartbeat NO se cancela acá a propósito: onDestroy
         // también corre cuando el sistema mata el servicio con el tracking
-        // vigente, y en ese caso la alarma pendiente es inofensiva (el
-        // handler la ignora y se auto-detiene si el tracking no corre).
+        // vigente, y en ese caso la alarma pendiente lo retoma
+        // (HeartbeatReceiver).
         // stop() —la detención deliberada— sí la cancela.
         _isRunning.value = false; _lastLocation.value = null
         super.onDestroy()
@@ -768,8 +953,7 @@ class TrackingService : Service() {
             .build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork("rusertech_sync", ExistingPeriodicWorkPolicy.KEEP, request)
 
-        // Sección 29: sube fotos de carga pendientes en el mismo ciclo, worker separado
-        // porque multipart no comparte el pipeline JSON de HubRawPayload.
+        // Sección 29: fotos de carga pendientes, en un worker separado.
         val attachmentRequest = PeriodicWorkRequestBuilder<AttachmentSyncWorker>(15, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)

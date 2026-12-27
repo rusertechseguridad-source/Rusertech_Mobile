@@ -57,6 +57,21 @@ class PurgeTest {
         assertEquals(setOf(current, pending), db.attachmentDao().getRecent().first().map { it.id }.toSet())
     }
 
+    /** Lo enviado dura 24 h aunque el recorrido siga abierto; lo pendiente, siempre. */
+    @Test fun sentDataLastsADay() = runTest {
+        val store = com.rusertech.mobile.data.repository.RecordStore(db)
+        val now = 100 * 3_600_000L
+        suspend fun event(hoursAgo: Long, synced: Boolean) = db.eventDao().insert(EventEntity(type = "MOB_CHKPT",
+            latitude = 0.0, longitude = 0.0, timestamp = now - hoursAgo * 3_600_000L, isSynced = synced, authorizationId = "A"))
+        event(25, synced = true)
+        val unsent = event(25, synced = false)
+        val recent = event(23, synced = true)
+        store.purge("A", now)
+        assertEquals(setOf(unsent, recent), db.eventDao().getEventsSince(0).map { it.id }.toSet())
+        store.purge(null, now)
+        assertEquals("sin recorrido, solo lo pendiente", listOf(unsent), db.eventDao().getEventsSince(0).map { it.id })
+    }
+
     /** Un salto del GPS con mala precisión no cuenta para la máxima. */
     @Test fun speedStatsIgnoreBadAccuracyForMax() = runTest {
         point("A", true, speed = 10f)

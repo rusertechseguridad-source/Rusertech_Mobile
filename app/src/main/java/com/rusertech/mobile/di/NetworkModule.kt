@@ -2,7 +2,6 @@ package com.rusertech.mobile.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.rusertech.mobile.BuildConfig
-import com.rusertech.mobile.data.remote.api.AttachmentApi
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.data.remote.interceptor.AuthInterceptor
 import dagger.Module
@@ -52,9 +51,6 @@ object NetworkModule {
 
     @Provides @Singleton
     fun provideTrackingApi(retrofit: Retrofit): TrackingApi = retrofit.create(TrackingApi::class.java)
-
-    @Provides @Singleton
-    fun provideAttachmentApi(retrofit: Retrofit): AttachmentApi = retrofit.create(AttachmentApi::class.java)
 
     @Provides @Singleton
     fun provideAuthApi(retrofit: Retrofit): com.rusertech.mobile.data.remote.api.AuthApi = retrofit.create(com.rusertech.mobile.data.remote.api.AuthApi::class.java)

@@ -16,11 +16,11 @@ La base es de Matías y no está documentada acá. Lo que la app necesita que gu
 | Dato | Dónde | Cómo |
 |---|---|---|
 | `fcmUser` (ID de instalación) | DataStore | Texto; se conserva al reactivar |
-| Código de activación | DataStore | Cifrado con AES-GCM (Android Keystore) |
-| Token de sesión | DataStore | Cifrado con AES-GCM (Android Keystore) |
+| Código de activación y `assetID` | Room, tabla `config` | Cifrado con AES-GCM (Android Keystore) |
+| Token de sesión | Room, tabla `config` | Cifrado con AES-GCM (Android Keystore) |
 | Nombre y perfil del conductor | DataStore | Texto |
 | Selfie | Archivo privado `driver_photo` | Fuera de los respaldos de Android |
-| Puntos, eventos y fotos pendientes | Room (`rusertech_db`, v7) | Se guardan antes de intentar la red; suben cuando hay señal |
+| Puntos, eventos y fotos pendientes | Room (`rusertech_db`, v8), tabla `events` | Se guardan antes de intentar la red; suben cuando hay señal |
 
 Nada de esto sale en los registros de la app: el `Authorization` está oculto y los cuerpos no se
 registran.

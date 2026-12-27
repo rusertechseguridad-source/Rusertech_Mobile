@@ -6,17 +6,18 @@ el campo, la app usa **camión**.
 
 | | Camión / logística | Custodia física |
 |---|---|---|
-| Parámetros de seguimiento | Los del servidor o, si no llegan, los defaults de siempre: GPS cada 5 s en marcha y 30 s quieto, aviso de vida cada 5 min, parada a los 5 min | Los del servidor o, si no llegan: GPS cada 5 s en marcha y **15 s** quieto, aviso de vida cada **2 min**, parada a los **3 min** |
-| SOS | Vibra 300 ms y confirma en pantalla ("Enviado", "Guardado", "En cola") | **Silencioso**: un "clic" corto de vibración, como el de una tecla, que el custodio siente en la mano. Nada en pantalla, ni "En cola", y sin sonido |
+| Parámetros de seguimiento | Los del servidor o, si no llegan, los defaults de siempre: GPS cada 5 s en marcha y 25 s quieto, parada a los 5 min | Los del servidor o, si no llegan: GPS cada 5 s en marcha y **15 s** quieto, parada a los **3 min** |
+| SOS | Vibra 300 ms y confirma en pantalla ("Guardado", con el detalle: enviando, sin señal o sin ubicación) | **Silencioso**: un "clic" corto de vibración, como el de una tecla, que el custodio siente en la mano. Nada en pantalla y sin sonido |
 | Notificación del seguimiento | "Rusertech Mobile · Seguimiento activo · N km/h" | **Discreta**: título "Servicio activo" y texto "En funcionamiento", sin velocidad. Android igual muestra el nombre y el ícono de la app en la cabecera, el canal y el botón "Detener": no se puede ocultar del todo |
 
 Notas:
 
-- **Aviso de vida cada 2 min:** con el teléfono quieto y la pantalla apagada
-  (Doze, Android 11 y anteriores, MIUI), el sistema agrupa esas alarmas y
-  en la práctica sale cada 9 min aproximadamente.
-- **Batería:** el 0,66 %/h se midió con el perfil camión (30 s quieto). Con
-  custodia (15 s quieto) hay que medirlo antes de entregar (B2).
+- **Un registro cada 30 s como mucho**, en los dos perfiles, haya o no GPS.
+  Con el teléfono quieto y la pantalla apagada (Doze), Android limita las
+  alarmas: puede estirarse a 1 minuto o, sin el permiso de alarmas exactas
+  (o hasta Android 11), a unos 9.
+- **Batería:** el 0,66 %/h se midió antes del registro cada 30 s: hay
+  que medirlo de nuevo en los dos perfiles antes de entregar (B2).
 - **SOS silencioso:** la única señal es el "clic", y llega cuando el evento
   ya quedó guardado en el teléfono (decisión de Gustavo, 08/12/2026). Con el
   teléfono en un soporte, no lo va a sentir.

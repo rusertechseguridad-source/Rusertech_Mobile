@@ -81,16 +81,14 @@ cambio está en `git log`; acá queda solo la regla vigente.
     con este cambio desplegada.
   - No se pide un fix antes de guardar: atrasaría el guardado del SOS y, con
     un inhibidor, no lo conseguiría.
-  - SOS sin ninguna posición con el seguimiento detenido: después de guardarlo
-    se pide **un** fix al sistema (hasta 2 min, sin fixes en caché de más de
-    30 s); si llega, el SOS sale con esa posición marcada `queuedUntilFix`.
-    Si no llega, se vuelve a pedir cada vez que la app vuelve a pantalla y
-    cuando el conductor activa la ubicación. Con el seguimiento activo lo
-    libera el primer fix del servicio. Condiciones: permiso de ubicación
-    precisa concedido y la app en pantalla; con el teléfono bloqueado el fix
-    puede no llegar (no medido en MIUI). Si llega sin red, el SOS sale con la
-    próxima sincronización, que existe solo si el seguimiento se usó desde el
-    login (pendientes P-13 y P-25).
+  - SOS sin ninguna posición: sale en el acto, sin ubicación (26/12). Con el
+    seguimiento detenido se pide además **un** fix al sistema (hasta 2 min,
+    sin fixes en caché de más de 30 s); si llega, se manda como una posición
+    más. Si no llega, se vuelve a pedir cada vez que la app vuelve a pantalla
+    y cuando el conductor activa la ubicación. Con el seguimiento activo, el
+    servicio manda cada posición. Condiciones: permiso de ubicación precisa
+    concedido y la app en pantalla; con el teléfono bloqueado el fix puede no
+    llegar (no medido en MIUI).
   - En la sincronización los SOS pendientes salen primero.
   - Límite esperado, **no medido en MIUI**: con el vehículo detenido y el
     teléfono en Doze profundo, o con `intervalIdleSeconds` remoto de más de
@@ -126,8 +124,7 @@ cambio está en `git log`; acá queda solo la regla vigente.
       demás marcas, solo la batería;
     - no aparece con la clave rechazada (401) o revocada (403): ahí el
       ajuste del teléfono no ayuda;
-    - los SOS que esperan su primer GPS no cuentan (los muestra el botón,
-      "En cola").
+    - en custodia, un SOS nunca lo dispara (el SOS es silencioso).
   - Límites aceptados: la app no puede leer si el inicio automático ya está
     activo, así que el aviso puede pedir un ajuste ya hecho (P-48); "salió con
     demora" puede aparecer después de una actualización, un cierre por error
@@ -190,11 +187,50 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
 - **Foto en base64 dentro de `/ingest`**, campo `photo`; sin foto el campo no
   va. Con el 200 y `received` ≥ 1 se borra la imagen; queda "Subida" en la
   lista hasta cerrar el recorrido.
-- **Posiciones y eventos** no se borran con el 200: quedan para el mapa y las
-  métricas hasta cerrar el recorrido.
-- **Reintento** cada 15 s si el servidor no contesta y hay red. Si no toma
-  un lote, se parte hasta aislar el registro que falla y el resto sale; lo
-  rechazado nunca se descarta: espera 10 minutos (un SOS, 1).
+- **Dos copias de cada registro** (26/12, Room v8): `events`, la tabla de
+  Matías, es la cola y se vacía con cada 200; las tablas internas alimentan el
+  mapa, las métricas y el historial, y lo enviado se borra al cerrar el
+  recorrido **o a las 24 h**. En un viaje de más de 24 h, el mapa y las
+  métricas muestran solo el último día. La foto se borra con el 200.
+- **`config`** guarda `activationID`, `assetID` y token, cifrados. Si la base
+  del teléfono se dañara, habría que activarlo de nuevo.
+- **Ritmo:** nunca más de 30 s sin un registro, haya o no GPS (con el teléfono
+  dormido puede estirarse; sin wakelock permanente). Fijo, no configurable.
+  Para que con señal sea una posición y no un latido, el GPS quieto pasa de 30
+  a 25 s en camión.
+- **`posAge`**: segundos desde la última posición, tope 255. Viaja junto con
+  `message` cuando Matías confirme que `/ingest` los acepta.
+- **Sin ninguna posición**, el registro sale igual, sin `lat`/`lon`, incluido
+  el SOS. Con el seguimiento detenido, además se pide un fix y sale como una
+  posición más.
+- **Envío:** apenas se guarda algo; con algo pendiente se mira cada 5 s si hay
+  red. Si el servidor falla, espera 15 s y prueba con un lote chico. Un lote
+  que no toma se parte hasta aislar el registro que falla y el resto sale; lo
+  rechazado nunca se descarta: se prueba a los 10 minutos (un SOS, al minuto)
+  y, si el servidor sí toma los demás, después el doble, hasta 6 h (un SOS,
+  hasta 10 min). Un 200 con `received: 0` no se da por entregado.
+  Con un 500 o un 413 y sin poder entregar nada, prueba de a un registro cada
+  15 s hasta que uno entre.
+- **Seguimiento que sigue si Android cierra la app** (26/12): retoma solo, al
+  recrear el servicio o con la alarma del registro. Si el sistema no lo
+  permite, sale la notificación para reanudar: suena en camión; en custodia es
+  neutra y silenciosa. Empieza de nuevo la distancia y la parada en curso.
+- **Permiso de alarmas exactas** (`SCHEDULE_EXACT_ALARM`, 26/12): para el
+  registro cada 30 s con el teléfono dormido. No se le pide nada al conductor.
+  Desde Android 12, dormido y sin la batería "Sin restricciones", el ritmo
+  baja a 1 por minuto con el permiso y a 1 cada 9 minutos sin él.
+- **SOS sin ubicación:** el botón distingue "Guardado · sin ubicación" (falta
+  enviarlo) de "Salió · sin ubicación", hasta mandar una posición. En custodia
+  no enciende la pantalla ni deja avisos.
+- **Teléfono activado sin `assetID`** (se perdió la respuesta de `/activate`):
+  no se deja entrar, porque no saldría nada, tampoco un SOS. Se explica y se
+  pide otro código. Se evita si `/auth` devuelve el `assetID` (P-84).
+- **Última posición de otro conductor:** al activar de nuevo el teléfono, las
+  posiciones anteriores no se usan para eventos ni latidos.
+- **Sesión de la 1.1.x:** va siempre a la activación; el envío viejo ya no
+  existe. Lo guardado se conserva.
+- **Eventos pendientes al actualizar a Room v8:** salen sin velocidad, rumbo
+  ni batería, y con la nota pero sin el detalle.
 - **Velocidad y rumbo de un evento:** los de la posición GPS más cercana
   (hasta 60 s).
 - **Batería en negativo** (0 a -100), confirmado otra vez el 26/12.
@@ -205,23 +241,9 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
 - **Custodia:** el SOS es silencioso; no aparece en el historial de eventos,
   en las métricas ni en el mapa (lo que se ve o se comparte no lo delata).
 
-Aprobado el 26/12 para el cambio siguiente (Room v8, todavía sin hacer):
-
-- Tres tablas: `events` (cola temporal, igual a la de Matías), `config` y la
-  interna para mapa, métricas e historial. Con el 200 se borra de `events`; en
-  la interna queda hasta cerrar el recorrido o 24 h.
-- `posAge`: segundos desde la última posición, con tope en 255; sin ninguna
-  posición, 255. Viaja en `/ingest` junto con `message` (notas y detalle)
-  cuando Matías los agregue.
-- Nunca más de 30 s sin un registro, haya o no GPS. En movimiento, como hasta
-  ahora. Con el teléfono dormido por Android los 30 s pueden estirarse: no se
-  usa un wakelock permanente.
-- Sin ninguna posición, el registro sale sin `lat`/`lon`.
-- `config` guarda `activationID`, `assetID` y el token cifrados.
-
 ### Configuración operativa remota
 
-- Llega opcional en el login (`config`, 7 campos; contrato y rangos en
+- Llega opcional en el login (`config`, 6 campos; el del latido no se usa más desde el 26/12; contrato y rangos en
   `openapi.yaml`). Los defaults viven solo en la app (`OperationalConfig.kt`).
 - Cada login pisa lo anterior: un campo que deja de llegar vuelve al default.
 - La app toma la configuración al INICIAR el tracking; un cambio rige desde el
@@ -279,6 +301,3 @@ No agregar más lógica para estos casos.
   - Caminar más de 300 m cierra la parada; si el conductor se queda quieto
     lejos, la parada nueva se ancla donde está él. Lo cubre el caso
     "conductor separado del vehículo" del Bloque 2.
-- **SOS sin ninguna posición guardada:** si el teléfono no tiene ningún fix ni
-  puntos en Room (por ejemplo, el primer uso con el seguimiento apagado), el
-  SOS queda en cola hasta el primer fix.

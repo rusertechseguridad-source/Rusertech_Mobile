@@ -54,13 +54,10 @@ fun AttachmentsScreen(
     val context = LocalContext.current
     val recent by viewModel.recent.collectAsStateWithLifecycle()
     val pendingCount by viewModel.pendingCount.collectAsStateWithLifecycle()
-    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
-    ) { success ->
-        if (success) pendingCaptureUri?.let { viewModel.onPhotoCaptured(it) }
-    }
+    ) { success -> viewModel.onCameraResult(success) }
 
     Column(
         modifier = Modifier.fillMaxSize().background(deepSpaceGradient()).padding(20.dp).systemBarsPadding(),
@@ -103,6 +100,9 @@ fun AttachmentsScreen(
                             Text(stringResource(R.string.attachments_saving), fontSize = 13.sp, color = TextSecondary)
                         }
                     } else {
+                        if (viewModel.lastSaveOk == false) {
+                            Text(stringResource(R.string.attachments_save_failed), fontSize = 14.sp, color = WarningAmber)
+                        }
                         Text(stringResource(R.string.attachments_preview_hint), fontSize = 11.sp, color = TextMuted)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
@@ -156,7 +156,7 @@ fun AttachmentsScreen(
                     enabled = !viewModel.isSaving,
                     onClick = {
                         val uri = createImageUri(context)
-                        pendingCaptureUri = uri
+                        viewModel.onCameraOpened(uri)
                         cameraLauncher.launch(uri)
                     }
                 ) {
@@ -168,7 +168,9 @@ fun AttachmentsScreen(
         }
 
         if (pendingCount > 0) {
-            Text("$pendingCount fotos pendientes de subir", fontSize = 12.sp, color = WarningAmber)
+            Text(
+                androidx.compose.ui.res.pluralStringResource(R.plurals.attachments_pending, pendingCount, pendingCount),
+                fontSize = 12.sp, color = WarningAmber)
         }
 
         // Historial reciente
@@ -231,10 +233,12 @@ private fun PhotoPreview(uri: Uri) {
     val context = LocalContext.current
     // A3: decode compartido con el compresor — downsampleado, en IO
     // y CON la rotación EXIF aplicada (una foto vertical se ve vertical acá).
+    var unreadable by remember(uri) { mutableStateOf(false) }
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
         value = withContext(Dispatchers.IO) {
             com.rusertech.mobile.util.ImageCompressor.decodeOriented(context, uri, 800)
         }
+        unreadable = value == null
     }
     val bmp = bitmap
     if (bmp != null) {
@@ -248,7 +252,10 @@ private fun PhotoPreview(uri: Uri) {
         Box(
             Modifier.fillMaxWidth().height(220.dp),
             contentAlignment = Alignment.Center
-        ) { CircularProgressIndicator(color = TechGlowCyan, strokeWidth = 2.dp) }
+        ) {
+            if (unreadable) Text(stringResource(R.string.attachments_unreadable), fontSize = 14.sp, color = WarningAmber)
+            else CircularProgressIndicator(color = TechGlowCyan, strokeWidth = 2.dp)
+        }
     }
 }
 

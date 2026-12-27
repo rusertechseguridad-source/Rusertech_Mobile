@@ -3,18 +3,14 @@ package com.rusertech.mobile.data.repository
 import android.content.Context
 import android.os.SystemClock
 import com.rusertech.mobile.data.local.db.AttachmentDao
-import com.rusertech.mobile.data.local.db.AttachmentEntity
-import com.rusertech.mobile.data.local.db.EventDao
-import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.db.LocationDao
-import com.rusertech.mobile.data.local.db.LocationEntity
+import com.rusertech.mobile.data.local.db.QueueDao
+import com.rusertech.mobile.data.local.db.QueueRow
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.IngestPoint
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.di.ApplicationScope
-import com.rusertech.mobile.domain.model.EventType
-import com.rusertech.mobile.util.BatteryUtil
 import com.rusertech.mobile.util.DataUsage
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,11 +18,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -34,42 +32,35 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 1.3.0, servidor propio: envío de lo pendiente a `POST /ingest` (decisión de
- * Gustavo, 15/12/2026: siempre en lote).
+ * Vacía la cola `events` hacia `POST /ingest` (diseño acordado con Matías,
+ * 26/12/2026). Cada fila es un registro ya armado; con un 200 se borran
+ * exactamente las filas confirmadas ([RecordStore.delivered]).
  *
- * 1. Los SOS pendientes salen primero, en su propio lote: ningún otro
- *    registro (una posición inválida, un lote grande) los puede trabar.
- * 2. Eventos y posiciones salen juntos en un lote, sea 1 registro o cientos,
- *    ordenado por hora.
- * 3. Después, con su propio candado (no frenan a lo anterior), cada foto sale en su propio lote de un registro (campo `photo`
- *    en base64, hasta ~700 KB). Una foto que falla no frena a las demás ni
- *    al envío liviano, y no se vuelve a probar hasta que pase su espera
- *    ([photoBackoffMs]), para no gastar datos subiendo lo mismo una y otra vez.
+ * Orden de cada ciclo:
+ * 1. los SOS, en su propio lote: nada los puede trabar;
+ * 2. posiciones y eventos juntos, por hora, en lotes;
+ * 3. los registros sin ninguna posición, aparte;
+ * 4. las fotos, de a una y con su propio candado: con mala señal tardan
+ *    minutos y no frenan a lo anterior.
  *
- * Dentro del teléfono cada registro se identifica por su id de Room: con ese
- * id se marca o se borra lo que el servidor confirmó. El id no se envía.
+ * Cuándo: apenas se guarda algo y, mientras quede algo pendiente, cada
+ * [CHECK_EVERY_MS] si hay red. Con el servidor caído o la conexión cortada se
+ * espera [RETRY_DELAY_MS] y se prueba con un lote chico, para no gastar datos
+ * reenviando la cola entera. Con el teléfono dormido este ciclo se detiene
+ * solo (no despierta al procesador); WorkManager es el respaldo.
  *
- * Respuestas del envío liviano:
- * - 200: eventos y posiciones quedan marcados como enviados.
+ * Respuestas:
  * - 400, 413, 422 o 500: el lote se parte a la mitad hasta aislar el registro
- *   que falla; el resto sale. Los rechazados quedan en Room y se vuelven a
- *   probar a los 10 minutos ([REJECT_QUARANTINE_MS]); un SOS, al minuto. Si
- *   el servidor no toma nada, el ciclo se corta y espera [RETRY_DELAY_MS].
- * - 401 / 403: como en la API anterior (403 = acceso revocado).
- * - Timeout o corte de conexión con red: se reintenta cada
- *   [RETRY_DELAY_MS] mientras quede algo pendiente.
- *
- * Borrado (decisión de Gustavo, 15/12/2026):
- * - foto con 200: se borra el archivo (lo pesado); la fila queda marcada como
- *   subida para el historial de "Fotos de carga";
- * - lo enviado del recorrido en curso se conserva para el mapa y las
- *   métricas; lo enviado de recorridos cerrados se borra en cada ciclo.
+ *   que falla; el resto sale. El rechazado queda en el teléfono y se vuelve a
+ *   probar a los 10 minutos ([REJECT_QUARANTINE_MS]); un SOS, al minuto.
+ * - 401 / 403: cortan el ciclo (403 = acceso revocado).
  */
 @Singleton
 class IngestSender @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val store: RecordStore,
+    private val queueDao: QueueDao,
     private val locationDao: LocationDao,
-    private val eventDao: EventDao,
     private val attachmentDao: AttachmentDao,
     private val api: TrackingApi,
     private val prefs: UserPreferences,
@@ -78,17 +69,18 @@ class IngestSender @Inject constructor(
 ) {
     /** Envío liviano: SOS, eventos y posiciones. */
     private val mutex = Mutex()
-
-    /** Fotos, aparte: con mala señal tardan minutos y no pueden frenar lo liviano. */
     private val photoMutex = Mutex()
 
     @Volatile
-    private var retryJob: Job? = null
+    private var photoJob: Job? = null
+
+    /** Aviso de "hay algo nuevo en la cola"; varios avisos juntos valen por uno. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /**
-     * Eventos que están saliendo en este momento (envío urgente o lote). El
-     * urgente corre sin el candado: sin esto, un SOS podía salir dos veces,
-     * solo y dentro del lote de un punto que llegaba en el mismo instante.
+     * SOS que están saliendo en este momento (envío urgente o lote). El
+     * urgente corre sin el candado: sin esto, el mismo SOS podía salir dos
+     * veces.
      */
     private val inFlight: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
@@ -96,46 +88,81 @@ class IngestSender @Inject constructor(
     private val photoBackoff = ConcurrentHashMap<Long, Pair<Long, Long>>()
 
     /**
-     * Eventos y posiciones rechazados con 400 → hasta cuándo no se vuelven a
-     * probar (reloj monotónico). Sin esto, cada punto nuevo reenviaría los
-     * mismos rechazados de a uno. Vive en memoria: al reiniciar el proceso se
-     * prueban otra vez.
+     * Registros rechazados → hasta cuándo no se vuelven a probar (reloj
+     * monotónico). Vive en memoria: al reiniciar el proceso se prueban otra vez.
      */
-    private val rejectedEvents = ConcurrentHashMap<Long, Long>()
-    private val rejectedPoints = ConcurrentHashMap<Long, Long>()
+    private val rejected = ConcurrentHashMap<Long, Hold>()
 
-    /** El servidor no tomaba nada: hasta cuándo no se manda la cola (los SOS sí). */
+    /** Espera de un registro rechazado; se duplica con cada rechazo. */
+    private class Hold(val until: Long, val waitMs: Long)
+
+    /** Envío con el teléfono dormido ([sendQuick]): espera después de un corte por tiempo. */
+    @Volatile private var quickBlockedUntil = 0L
+    @Volatile private var quickWaitMs = 0L
+    /** Sube con cada 200: dice si un envío en curso está avanzando. */
+    @Volatile private var accepted = 0L
+
+    /** Hasta cuándo no se prueban los registros sin posición (el servidor no los tomó). */
+    @Volatile
+    private var withoutPositionBlockedUntil = 0L
+
+    /** El servidor no contestó o no tomaba nada: hasta cuándo se espera. */
     @Volatile
     private var pausedUntil = 0L
+
+    /** Registros por lote: chico después de una falla, normal con el primer 200. */
+    @Volatile
+    private var batchSize = MAX_BATCH
+
+    /** El último ciclo no pudo entregar nada: se tantea de a un registro. */
+    @Volatile private var probing = false
 
     /** Última purga (reloj monotónico): como mucho una cada [PURGE_EVERY_MS]. */
     @Volatile
     private var lastPurgeAt = 0L
 
-    /** Envía todo lo pendiente. Lanza si quedó algo liviano sin enviar por un error. */
-    suspend fun sendAll(): Int = mutex.withLock { sendLightLocked() } + sendPhotosIfFree()
-
-    /**
-     * Pide un envío sin esperarlo (al guardar un punto, un evento o una foto).
-     * Corre aparte: quien lo pide (el ciclo del GPS, por ejemplo) no se frena
-     * mientras sube la cola. Si ya hay un envío en curso, lo nuevo sale en ese
-     * ciclo o en el siguiente.
-     */
-    fun requestSend() {
+    init {
         appScope.launch {
-            if (!mutex.tryLock()) return@launch
-            val ok = try {
-                sendLightLocked()
+            for (signal in wake) drain()
+        }
+        // Lo que haya quedado de antes de que arrancara el proceso.
+        wake.trySend(Unit)
+    }
+
+    /** Pide un envío sin esperarlo (al guardar un registro). */
+    fun requestSend() {
+        wake.trySend(Unit)
+    }
+
+    /** Mientras quede algo en la cola: enviar, y volver a mirar cada [CHECK_EVERY_MS]. */
+    private suspend fun drain() {
+        while (true) {
+            val pending = try {
+                step()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Ciclo de envío interrumpido", e)
                 true
+            }
+            if (!pending) return
+            withTimeoutOrNull(CHECK_EVERY_MS) { wake.receive() }
+        }
+    }
+
+    /** Un ciclo; true si todavía queda algo en la cola. */
+    private suspend fun step(): Boolean {
+        purgeIfDue()
+        if (queueDao.count() == 0) return false
+        if (networkUtil.isOnline() && !paused()) {
+            try {
+                mutex.withLock { sendLightLocked() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Queda para el próximo ciclo o para WorkManager.
-                false
-            } finally {
-                mutex.unlock()
+                // La espera ya quedó anotada (sendLightLocked).
             }
-            if (ok) {
+            if (!paused() && photoJob?.isActive != true) photoJob = appScope.launch {
                 try {
                     sendPhotosIfFree()
                 } catch (e: CancellationException) {
@@ -143,87 +170,160 @@ class IngestSender @Inject constructor(
                 } catch (_: Exception) { }
             }
         }
+        return queueDao.count() > 0
     }
 
+    private fun paused() = SystemClock.elapsedRealtime() < pausedUntil
+
+    private fun pause(ms: Long) {
+        pausedUntil = SystemClock.elapsedRealtime() + ms
+        batchSize = PROBE_BATCH
+    }
+
+    /** Envía todo lo pendiente. Lanza si quedó algo liviano sin enviar por un error. */
+    suspend fun sendAll(): Int {
+        purgeIfDue()
+        return sendLight() + sendPhotosIfFree()
+    }
+
+    /** Ídem, sin las fotos. */
+    suspend fun sendLight(): Int = mutex.withLock { sendLightLocked() }
+
     /**
-     * Un evento urgente (SOS): sale solo, en un lote de un registro, sin
-     * esperar el candado ni la cola. Un duplicado es preferible a demorarlo
-     * (la deduplicación del servidor está pendiente en P-84).
+     * Envío dentro del wakelock del latido. Con señal que no transmite, cada
+     * intento gasta batería para nada: tope de [QUICK_SEND_MS] y, si no
+     * alcanza, los siguientes se espacian (1, 2, hasta 5 min). El envío normal,
+     * sin wakelock, sigue a su ritmo.
      */
-    suspend fun sendEventUrgent(event: EventEntity): Boolean {
-        val asset = prefs.assetId()?.toLongOrNull() ?: return false
-        if (IngestMapper.eventId(event.type) == null || event.awaitingFix) return false
+    suspend fun sendQuick(limitMs: Long = QUICK_SEND_MS) {
+        if (!networkUtil.isOnline() || paused()) return
+        if (SystemClock.elapsedRealtime() < quickBlockedUntil) return
+        // Con un envío normal en curso se espera a que termine; si avanza, su
+        // demora no cuenta como falla.
+        val busy = mutex.isLocked
+        val before = accepted
+        val finished = withTimeoutOrNull(limitMs) {
+            try {
+                sendLight()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { }
+            true
+        }
+        if (finished == true) {
+            quickWaitMs = 0L
+        } else if (accepted == before) {
+            // El lote no entró en el tiempo: el próximo, chico.
+            if (!busy) batchSize = PROBE_BATCH
+            quickWaitMs = if (quickWaitMs == 0L) QUICK_WAIT_START_MS else (quickWaitMs * 2).coerceAtMost(QUICK_WAIT_MAX_MS)
+            quickBlockedUntil = SystemClock.elapsedRealtime() + quickWaitMs
+        }
+    }
+
+    /** assetID, solo con el teléfono activado: sin sesión no sale nada. */
+    private suspend fun assetIfActive(): Long? =
+        if (prefs.isDeviceActivated()) prefs.assetId()?.toLongOrNull() else null
+
+    /**
+     * Un SOS: sale solo, en un lote de un registro, sin esperar el candado ni
+     * la cola. true si el servidor lo tomó (ahora o antes).
+     */
+    suspend fun sendUrgent(queueId: Long): Boolean {
+        val asset = assetIfActive() ?: return false
         // Ya sale en un lote (o ya lo manda otro envío urgente).
-        if (!inFlight.add(event.id)) return false
+        if (!inFlight.add(queueId)) return false
         return try {
-            // Un lote pudo entregarlo entre que se leyó y que se tomó.
-            if (eventDao.stillUnsynced(listOf(event.id)).isEmpty()) return true
-            val resp = api.ingestPoints(listOf(event.toIngest(asset, batteryNow())))
-            resp.errorBody()?.close()
-            if (resp.isSuccessful) {
-                DeliveryNotes.onDelivered(prefs, listOf(event))
-                eventDao.markSynced(listOf(event.id))
-                markOk()
-            }
-            resp.isSuccessful
-        } catch (e: CancellationException) {
-            throw e
+            // Un lote pudo entregarlo entre que se guardó y que se tomó.
+            val row = queueDao.row(queueId) ?: return true
+            val taken = post(asset, listOf(row)) == HTTP_OK
+            if (taken) onAccepted(listOf(row))
+            taken
         } catch (e: IOException) {
-            scheduleRetry()
-            false
-        } catch (_: Exception) {
             false
         } finally {
-            inFlight.remove(event.id)
+            inFlight.remove(queueId)
         }
+    }
+
+    /** Registros que cambiaron (recibieron su posición): se prueban ya. */
+    fun retryNow(queueIds: List<Long>) {
+        queueIds.forEach { rejected.remove(it) }
+        requestSend()
     }
 
     private suspend fun sendLightLocked(): Int {
-        val asset = prefs.assetId()?.toLongOrNull() ?: return 0
-        val current = prefs.authorizationSnapshot()?.id
-        // Antes del envío: con un 400 fijo el ciclo termina en error y la
-        // purga no correría nunca.
-        val now = SystemClock.elapsedRealtime()
-        if (lastPurgeAt == 0L || now - lastPurgeAt >= PURGE_EVERY_MS) {
-            lastPurgeAt = now
-            purge(current)
-        }
-        try {
-            return sendLight(asset)
-        } catch (e: IOException) {
-            scheduleRetry()
+        val asset = assetIfActive() ?: return 0
+        if (queueDao.count() == 0) return 0
+        val cycle = Cycle()
+        return try {
+            sendCycle(asset, cycle)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: EventRepository.AccessRevokedException) {
+            pause(REVOKED_DELAY_MS)
+            throw e
+        } catch (e: NotSentException) {
+            // La espera, si hacía falta, ya está puesta.
+            throw e
+        } catch (e: Exception) {
+            // Conexión cortada, 401 o la base sin lugar para marcar lo enviado.
+            pause(RETRY_DELAY_MS)
             throw e
         } finally {
-            runCatching { DataUsage.sample(prefs, current) }
+            if (cycle.posts > 0) sampleData()
         }
+    }
+
+    private suspend fun sampleData() {
+        runCatching { DataUsage.sample(prefs, prefs.authorizationSnapshot()?.id) }
     }
 
     /** Fotos pendientes; si otro ciclo ya las está subiendo, no hace nada. */
     private suspend fun sendPhotosIfFree(): Int {
-        val asset = prefs.assetId()?.toLongOrNull() ?: return 0
+        val asset = assetIfActive() ?: return 0
         if (!photoMutex.tryLock()) return 0
         return try {
             sendPhotos(asset)
         } finally {
             photoMutex.unlock()
-            runCatching { DataUsage.sample(prefs, prefs.authorizationSnapshot()?.id) }
         }
     }
 
-    /**
-     * Posiciones: las enviadas de recorridos cerrados. Eventos: los enviados
-     * de más de 7 días (son livianos y llevan notas y detalle que `/ingest`
-     * todavía no recibe, P-84). Fotos: las filas ya subidas de recorridos
-     * cerrados (el archivo se borró con el 200).
-     */
-    private suspend fun purge(current: String?) {
-        locationDao.purgeSyncedOutside(current)
-        attachmentDao.purgeUploadedOutside(current)
-        val weekAgo = System.currentTimeMillis() - 7 * 86_400_000L
-        locationDao.purgeSynced(weekAgo)
-        eventDao.purgeSynced(weekAgo)
+    // ------------------------------------------------------------------
+    // Limpieza
+    // ------------------------------------------------------------------
+
+    /** Limpieza de lo ya enviado; también corre con el teléfono dado de baja. */
+    suspend fun purgeIfDue() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastPurgeAt != 0L && now - lastPurgeAt < PURGE_EVERY_MS) return
+        lastPurgeAt = now
+        val current = prefs.authorizationSnapshot()?.id
+        adoptPhotos()
+        store.purge(current, System.currentTimeMillis())
         deleteOrphanPhotos()
         deleteSharedMap(current)
+    }
+
+    /**
+     * Fotos de versiones anteriores, guardadas en un archivo: pasan a la cola
+     * y el archivo lo borra [deleteOrphanPhotos]. Sin archivo, la foto no se
+     * va a poder enviar nunca: se borra su fila.
+     */
+    private suspend fun adoptPhotos() {
+        for (row in attachmentDao.getNotQueued()) {
+            val file = File(row.localPath)
+            if (!withContext(Dispatchers.IO) { file.exists() }) {
+                android.util.Log.e(TAG, "Foto ${row.id} sin archivo: se descarta")
+                attachmentDao.deleteByIds(listOf(row.id))
+                continue
+            }
+            // Un error de lectura puede ser pasajero: queda para la próxima.
+            val jpeg = try {
+                withContext(Dispatchers.IO) { file.readBytes() }
+            } catch (e: IOException) { continue }
+            store.queueOldPhoto(row, jpeg, prefs.lastForeignPositionId())
+        }
     }
 
     /**
@@ -238,10 +338,9 @@ class IngestSender @Inject constructor(
     }
 
     /**
-     * Archivos de foto sin fila pendiente (un borrado que falló después de un
-     * 200): ya se entregaron, no tienen que quedar en el teléfono. Solo los de
-     * más de [ORPHAN_MIN_AGE_MS]: una foto recién comprimida existe en disco
-     * un momento antes de tener su fila.
+     * Archivos de foto que ya no usa nadie (la foto está en la cola o se
+     * entregó). Solo los de más de [ORPHAN_MIN_AGE_MS]: una foto recién
+     * comprimida existe en disco un momento antes de pasar a la cola.
      */
     private suspend fun deleteOrphanPhotos() {
         val dir = File(context.filesDir, PHOTO_DIR)
@@ -250,74 +349,109 @@ class IngestSender @Inject constructor(
             dir.listFiles()?.filter { it.lastModified() < cutoff }
         }.orEmpty()
         if (old.isEmpty()) return
-        val pending = attachmentDao.getUnuploaded(Int.MAX_VALUE).map { it.localPath }.toSet()
+        val pending = attachmentDao.getNotQueued().map { it.localPath }.toSet()
         withContext(Dispatchers.IO) {
             old.filter { it.absolutePath !in pending }.forEach { it.delete() }
         }
     }
 
+    // ------------------------------------------------------------------
+    // Envío liviano
+    // ------------------------------------------------------------------
+
     /** Ids en cuarentena todavía vigente (como mucho [MAX_SKIP], límite de SQLite). */
-    private fun activeSkip(map: ConcurrentHashMap<Long, Long>): List<Long> {
+    private fun activeSkip(): List<Long> {
         val now = SystemClock.elapsedRealtime()
-        map.entries.removeIf { it.value <= now }
-        return map.keys.take(MAX_SKIP)
+        return rejected.entries.filter { it.value.until > now }.map { it.key }.take(MAX_SKIP)
     }
+
+    /** Quedó algo sin salir, sin una falla nueva de conexión o de la base. */
+    private class NotSentException(message: String) : IllegalStateException(message)
 
     /** Lo que va pasando en un ciclo del envío liviano. */
     private class Cycle {
+        var posts = 0
         var failsInARow = 0
+        var maxFails = MAX_FAILS_IN_A_ROW
         var anySuccess = false
         /** El servidor no está tomando nada: no se insiste en este ciclo. */
         var aborted = false
         /** Registros que fallaron solos, con su código HTTP. */
-        val failed = mutableListOf<Pair<Item, Int>>()
-        fun failedEventIds() = failed.mapNotNull { (it.first as? Item.Event)?.row?.id }
-        fun failedPointIds() = failed.mapNotNull { (it.first as? Item.Point)?.row?.id }
+        val failed = mutableListOf<Pair<QueueRow, Int>>()
     }
 
-    /**
-     * SOS primero, en su propio lote; después eventos y posiciones. Un
-     * registro que el servidor no toma no frena a los demás: se lo aísla
-     * ([sendSplitting]) y queda en el teléfono. Lanza al final si algo quedó
-     * sin salir por un error.
-     */
-    private suspend fun sendLight(asset: Long): Int {
-        val cycle = Cycle()
+    /** Lanza al final si algo quedó sin salir por un error. */
+    private suspend fun sendCycle(asset: Long, cycle: Cycle): Int {
         var sent = 0
         try {
             sent += sendPendingSos(asset, cycle)
             // Una falla del lote de SOS no corta el resto del ciclo.
             cycle.aborted = false
             cycle.failsInARow = 0
-            if (SystemClock.elapsedRealtime() < pausedUntil) throw IllegalStateException("Ingesta en pausa por errores del servidor")
-            sent += sendBatches(asset, cycle)
+            if (probing) { batchSize = 1; cycle.maxFails = MAX_FAILS_PROBING }
+            if (paused()) throw NotSentException("Ingesta en pausa por errores del servidor")
+            while (!cycle.aborted) {
+                val limit = batchSize
+                val skip = (activeSkip() + cycle.failed.map { it.first.id }).distinct().take(MAX_SKIP)
+                val rows = queueDao.nextLight(skip, limit)
+                if (rows.isEmpty()) break
+                sent += sendSplitting(asset, rows, cycle)
+                if (rows.size < limit) break
+            }
+            if (!cycle.aborted) sent += sendWithoutPosition(asset, cycle)
+            if (!cycle.anySuccess && cycle.failed.any { it.second in SPLIT_CODES }) sent += probeNewest(asset, cycle)
         } finally {
             quarantineFailed(cycle)
         }
-        if (cycle.aborted) {
-            pausedUntil = SystemClock.elapsedRealtime() + RETRY_DELAY_MS
-            throw IllegalStateException("Ingesta: el servidor no toma los registros")
+        if (cycle.aborted || (cycle.failed.isNotEmpty() && !cycle.anySuccess)) {
+            pause(RETRY_DELAY_MS)
+            probing = !cycle.anySuccess
+            throw NotSentException("Ingesta: el servidor no toma los registros")
         }
         if (cycle.failed.isNotEmpty()) {
-            throw IllegalStateException("Ingesta: ${cycle.failed.size} registros sin tomar")
+            throw NotSentException("Ingesta: ${cycle.failed.size} registros sin tomar")
         }
         return sent
     }
 
     /**
-     * Los que fallaron solos esperan antes de volver a probarse. Con un error
-     * del servidor (5xx, 413) solo si en el mismo ciclo tomó otros: si no
-     * tomó nada, el problema no es del registro. Un SOS espera poco.
+     * Fallaron los más viejos y no entró ninguno: se prueba uno solo, el más
+     * nuevo. Si el servidor lo toma, el problema es de aquellos registros:
+     * esperan aparte y la cola sigue. Si no, el que falla es el servidor.
      */
-    private fun quarantineFailed(cycle: Cycle) {
-        val now = SystemClock.elapsedRealtime()
-        for ((item, code) in cycle.failed) {
-            if (code != 400 && !cycle.anySuccess) continue
-            when (item) {
-                is Item.Event -> rejectedEvents[item.row.id] = now +
-                    if (item.row.type == EventType.SOS.code) SOS_QUARANTINE_MS else REJECT_QUARANTINE_MS
-                is Item.Point -> rejectedPoints[item.row.id] = now + REJECT_QUARANTINE_MS
-            }
+    private suspend fun probeNewest(asset: Long, cycle: Cycle): Int {
+        val row = queueDao.newestLight() ?: return 0
+        if (cycle.failed.any { it.first.id == row.id } || row.id in activeSkip()) return 0
+        cycle.posts++
+        val code = post(asset, listOf(row))
+        if (code != HTTP_OK) { checkAuth(code); return 0 }
+        onAccepted(listOf(row))
+        cycle.anySuccess = true
+        cycle.aborted = false
+        return 1
+    }
+
+    /**
+     * Los que fallaron solos esperan antes de volver a probarse, cada vez más.
+     * Con un 500 o un 413 y ninguno tomado no se sabe si falla el registro o
+     * el servidor: esperan desde 1 minuto, para que el próximo ciclo pruebe
+     * otros. Un SOS espera poco, y en ese caso nada.
+     */
+    private suspend fun quarantineFailed(cycle: Cycle) {
+        for ((row, code) in cycle.failed) {
+            // Recibió su posición mientras viajaba sin ella: se prueba ya.
+            if (row.lat == null && queueDao.row(row.id)?.lat != null) continue
+            val sos = row.eventID == SOS_ID
+            val unknown = code !in RECORD_CODES && !cycle.anySuccess
+            // Servidor caído (502, 503...), o un SOS sin culpable claro.
+            if (unknown && (sos || code !in SPLIT_CODES)) continue
+            val start = if (sos || unknown) SOS_QUARANTINE_MS else REJECT_QUARANTINE_MS
+            // Sin ninguno tomado, el tope es bajo: al arreglarse el servidor
+            // no puede quedar nada esperando horas.
+            val max = if (sos || !cycle.anySuccess) REJECT_QUARANTINE_MS else REJECT_QUARANTINE_MAX_MS
+            val previous = rejected[row.id]?.waitMs
+            val wait = if (previous == null) start else (previous * 2).coerceIn(start, max)
+            rejected[row.id] = Hold(SystemClock.elapsedRealtime() + wait, wait)
         }
         if (cycle.failed.isNotEmpty()) {
             android.util.Log.e(TAG, "/ingest no tomó ${cycle.failed.size} registros (HTTP " +
@@ -326,90 +460,83 @@ class IngestSender @Inject constructor(
     }
 
     private suspend fun sendPendingSos(asset: Long, cycle: Cycle): Int {
-        val skip = activeSkip(rejectedEvents).toSet()
-        val claimed = eventDao.getUnsyncedSos(MAX_EVENTS).filter { it.id !in skip && inFlight.add(it.id) }
+        val claimed = queueDao.nextSos(activeSkip(), MAX_SOS).filter { inFlight.add(it.id) }
         if (claimed.isEmpty()) return 0
         try {
-            val still = eventDao.stillUnsynced(claimed.map { it.id }).toSet()
-            val bat = batteryNow()
-            val items = claimed.filter { it.id in still }.map { Item.Event(it, it.timestamp, it.toIngest(asset, bat)) }
-            return if (items.isEmpty()) 0 else sendSplitting(items, cycle)
+            // Ya tomados, se confirma que sigan en la cola: el urgente pudo
+            // terminar entre la lectura y la toma.
+            val still = queueDao.stillQueued(claimed.map { it.id }).toSet()
+            val rows = claimed.filter { it.id in still }
+            return if (rows.isEmpty()) 0 else sendSplitting(asset, rows, cycle)
         } finally {
             inFlight.removeAll(claimed.map { it.id }.toSet())
         }
     }
 
-    /** Eventos y posiciones juntos, por hora, en lotes. */
-    private suspend fun sendBatches(asset: Long, cycle: Cycle): Int {
-        var sent = 0
-        while (!cycle.aborted) {
-            val skipEvents = (activeSkip(rejectedEvents) + cycle.failedEventIds()).distinct().take(MAX_SKIP)
-            val skipPoints = (activeSkip(rejectedPoints) + cycle.failedPointIds()).distinct().take(MAX_SKIP)
-            val claimed = (if (skipEvents.isEmpty()) eventDao.getUnsynced(MAX_EVENTS)
-                else eventDao.getUnsyncedExcept(skipEvents, MAX_EVENTS))
-                .filter { IngestMapper.eventId(it.type) != null }
-                // Cada evento se "toma" para este lote; uno que ya está saliendo
-                // por el envío urgente se saltea (sin esto salía dos veces).
-                .filter { inFlight.add(it.id) }
-            try {
-                // Con el evento ya tomado, se confirma que siga sin enviar: el
-                // urgente pudo terminar entre la lectura y la toma.
-                val stillPending = eventDao.stillUnsynced(claimed.map { it.id }).toSet()
-                val events = claimed.filter { it.id in stillPending }
-                val pointRows = if (skipPoints.isEmpty()) locationDao.getUnsynced(MAX_POINTS)
-                    else locationDao.getUnsyncedExcept(skipPoints, MAX_POINTS)
-                if (events.isEmpty() && pointRows.isEmpty()) break
-
-                val bat = batteryNow()
-                val batch = buildList {
-                    events.forEach { add(Item.Event(it, it.timestamp, it.toIngest(asset, bat))) }
-                    pointRows.forEach { add(Item.Point(it, it.timestamp, it.toIngest(asset))) }
-                }.sortedBy { it.time }
-                sent += sendSplitting(batch, cycle)
-                if (claimed.size < MAX_EVENTS && pointRows.size < MAX_POINTS) break
-            } finally {
-                inFlight.removeAll(claimed.map { it.id }.toSet())
-            }
+    /**
+     * Registros sin `lat`/`lon`. No está confirmado que el servidor los tome
+     * (P-88): si los rechaza, quedan guardados y se prueban cada
+     * [REJECT_QUARANTINE_MS], sin partir el lote ni frenar a los demás.
+     */
+    private suspend fun sendWithoutPosition(asset: Long, cycle: Cycle): Int {
+        if (SystemClock.elapsedRealtime() < withoutPositionBlockedUntil) return 0
+        val rows = queueDao.nextWithoutPosition(batchSize)
+        if (rows.isEmpty()) return 0
+        cycle.posts++
+        val code = post(asset, rows)
+        if (code == HTTP_OK) {
+            onAccepted(rows)
+            cycle.anySuccess = true
+            return rows.size
         }
-        return sent
+        checkAuth(code)
+        // Con el servidor caído no se sabe si los rechaza: se prueba antes.
+        val rejected = code in RECORD_CODES || cycle.anySuccess
+        withoutPositionBlockedUntil = SystemClock.elapsedRealtime() +
+            if (rejected) REJECT_QUARANTINE_MS else SOS_QUARANTINE_MS
+        android.util.Log.e(TAG, "/ingest no tomó ${rows.size} registros sin posición (HTTP $code): quedan en el teléfono")
+        return 0
     }
 
     /**
-     * Manda [items] en un lote. Si el servidor no lo toma, lo parte a la
-     * mitad hasta aislar el registro que falla: el resto sale igual. Si no
-     * toma nada ([MAX_FAILS_IN_A_ROW] rechazos seguidos), corta el ciclo. Un
-     * corte de conexión (IOException), un 401 o un 403 salen como excepción.
+     * Manda [rows] en un lote. Si el servidor no lo toma, lo parte a la mitad
+     * hasta aislar el registro que falla: el resto sale igual. Si no toma nada
+     * ([MAX_FAILS_IN_A_ROW] rechazos seguidos), corta el ciclo. Un corte de
+     * conexión (IOException), un 401 o un 403 salen como excepción.
      */
-    private suspend fun sendSplitting(items: List<Item>, cycle: Cycle): Int {
+    private suspend fun sendSplitting(asset: Long, rows: List<QueueRow>, cycle: Cycle): Int {
         if (cycle.aborted) return 0
-        val code = post(items)
+        cycle.posts++
+        val code = post(asset, rows)
         if (code == HTTP_OK) {
-            onLightAccepted(items)
+            onAccepted(rows)
             cycle.failsInARow = 0
             cycle.anySuccess = true
-            return items.size
+            return rows.size
         }
         checkAuth(code)
         cycle.failsInARow++
-        if (items.size == 1) cycle.failed += items[0] to code
-        if (code !in SPLIT_CODES || cycle.failsInARow >= MAX_FAILS_IN_A_ROW) {
+        if (rows.size == 1) cycle.failed += rows[0] to code
+        if (code !in SPLIT_CODES || cycle.failsInARow >= cycle.maxFails) {
             cycle.aborted = true
             return 0
         }
-        if (items.size == 1) return 0
-        val mid = items.size / 2
-        return sendSplitting(items.subList(0, mid), cycle) + sendSplitting(items.subList(mid, items.size), cycle)
+        if (rows.size == 1) return 0
+        val mid = rows.size / 2
+        return sendSplitting(asset, rows.subList(0, mid), cycle) +
+            sendSplitting(asset, rows.subList(mid, rows.size), cycle)
     }
 
     /** Código HTTP del lote, o [CODE_UNREADABLE] si la respuesta no se entiende. */
-    private suspend fun post(items: List<Item>): Int = try {
-        val response = api.ingestPoints(items.map { it.record })
+    private suspend fun post(asset: Long, rows: List<QueueRow>): Int = try {
+        val response = api.ingestPoints(rows.map { IngestMapper.record(asset, it) })
         if (response.isSuccessful) {
             val received = response.body()?.received
-            if (received != null && received < items.size) {
-                android.util.Log.e(TAG, "/ingest respondió 200 con received=$received de ${items.size}")
+            if (received != null && received < rows.size) {
+                android.util.Log.e(TAG, "/ingest respondió 200 con received=$received de ${rows.size}")
             }
-            HTTP_OK
+            // 200 pero no guardó ninguno: no se da por entregado.
+            if (received == 0) CODE_NONE_TAKEN else HTTP_OK
         } else {
             response.errorBody()?.close()
             response.code()
@@ -437,22 +564,31 @@ class IngestSender @Inject constructor(
         }
     }
 
-    private suspend fun onLightAccepted(items: List<Item>) {
-        val events = items.filterIsInstance<Item.Event>().map { it.row }
-        if (events.isNotEmpty()) {
-            DeliveryNotes.onDelivered(prefs, events)
-            eventDao.markSynced(events.map { it.id })
-        }
-        val points = items.filterIsInstance<Item.Point>().map { it.row.id }
-        if (points.isNotEmpty()) locationDao.markSynced(points)
+    /** Sin cancelación a mitad: un 200 ya recibido no se vuelve a mandar. */
+    private suspend fun onAccepted(rows: List<QueueRow>) = withContext(NonCancellable) {
+        val events = rows.filter { it.eventID != IngestMapper.EVENT_POSITION && it.eventID != IngestMapper.EVENT_HEARTBEAT }
+        // Custodia: un SOS demorado no deja ningún aviso en pantalla.
+        val hideSos = events.any { it.eventID == SOS_ID } && prefs.isCustodyProfile()
+        DeliveryNotes.onDelivered(
+            prefs, events.map { it.epoch * 1000 },
+            noticeable = events.filter { !hideSos || it.eventID != SOS_ID }.map { it.epoch * 1000 }
+        )
+        store.delivered(rows.map { it.id })
+        rows.forEach { rejected.remove(it.id) }
+        batchSize = MAX_BATCH
+        probing = false
+        accepted++
         markOk()
     }
 
+    // ------------------------------------------------------------------
+    // Fotos
+    // ------------------------------------------------------------------
+
     /**
-     * Cada foto en su lote de un registro, de a una para no tener varias
-     * en memoria. Con un error, la foto espera ([photoBackoffMs]) y se sigue
-     * con la próxima; un corte de conexión termina la tanda (vuelve en el
-     * próximo ciclo, sin el reintento de 15 s, que es para lo liviano).
+     * Cada foto en su lote de un registro, de a una para no tener varias en
+     * memoria. Con un error, la foto espera ([photoFailed]) y se sigue con la
+     * próxima; un corte de conexión termina la tanda.
      */
     private suspend fun sendPhotos(asset: Long): Int {
         var sent = 0
@@ -460,50 +596,46 @@ class IngestSender @Inject constructor(
         // Las que están en espera se saltean en la consulta: no ocupan el
         // lugar de las que sí pueden salir.
         val waiting = photoBackoff.filterValues { it.first > now }.keys.take(MAX_SKIP)
-        val rows = if (waiting.isEmpty()) attachmentDao.getUnuploaded(MAX_PHOTOS_PER_CYCLE)
-            else attachmentDao.getUnuploadedExcept(waiting, MAX_PHOTOS_PER_CYCLE)
-        for (row in rows) {
-            val record = buildPhoto(asset, row) ?: continue
-            val response = try {
-                api.ingestPoints(listOf(record))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                photoFailed(row.id)
-                break
-            } catch (e: Exception) {
-                // Respuesta que no se entiende: no prueba que la foto se guardó.
-                android.util.Log.e(TAG, "/ingest: respuesta ilegible para la foto ${row.id}", e)
-                photoFailed(row.id)
-                continue
+        val ids = queueDao.nextPhotoIds(waiting, MAX_PHOTOS_PER_CYCLE)
+        if (ids.isEmpty()) return 0
+        try {
+            for (id in ids) {
+                val record = buildPhoto(asset, id) ?: continue
+                val response = try {
+                    api.ingestPoints(listOf(record))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    photoFailed(id)
+                    break
+                } catch (e: Exception) {
+                    // Respuesta que no se entiende: no prueba que la foto se guardó.
+                    android.util.Log.e(TAG, "/ingest: respuesta ilegible para la foto $id", e)
+                    photoFailed(id)
+                    continue
+                }
+                val code = response.code()
+                // `received` es el control de que el servidor tomó el registro.
+                val received = if (response.isSuccessful) response.body()?.received else null
+                response.errorBody()?.close()
+                if (response.isSuccessful && received != null && received >= 1) {
+                    // Si no se puede marcar (memoria llena), la foto espera
+                    // antes de volver a salir: pesa cientos de KB.
+                    photoFailed(id)
+                    withContext(NonCancellable) { store.delivered(listOf(id)) }
+                    photoBackoff.remove(id)
+                    markOk()
+                    sent++
+                    continue
+                }
+                photoFailed(id)
+                checkAuth(code)
+                android.util.Log.e(TAG, "/ingest no tomó la foto $id (HTTP $code, received=$received): queda en el teléfono")
             }
-            val code = response.code()
-            // `received` es el control de que el servidor tomó el registro.
-            val received = if (response.isSuccessful) response.body()?.received else null
-            response.errorBody()?.close()
-            if (response.isSuccessful && received != null && received >= 1) {
-                onPhotoAccepted(row)
-                sent++
-                continue
-            }
-            checkAuth(code)
-            android.util.Log.e(TAG, "/ingest no tomó la foto ${row.id} (HTTP $code, received=$received): queda en el teléfono")
-            photoFailed(row.id)
+        } finally {
+            sampleData()
         }
         return sent
-    }
-
-    /**
-     * Foto entregada: se borra el archivo y la fila queda como subida (la
-     * lista de "Fotos de carga" la muestra hasta que se cierra el recorrido).
-     */
-    private suspend fun onPhotoAccepted(row: AttachmentEntity) {
-        // Primero la fila: si el proceso muere en el medio, el archivo que sobra
-        // lo borra la limpieza de huérfanas y el historial queda bien.
-        attachmentDao.markUploaded(row.id, "")
-        withContext(Dispatchers.IO) { File(row.localPath).delete() }
-        photoBackoff.remove(row.id)
-        markOk()
     }
 
     private fun photoFailed(id: Long) {
@@ -513,83 +645,24 @@ class IngestSender @Inject constructor(
     }
 
     /**
-     * Registro de una foto. Sin archivo, la fila no se va a poder enviar
-     * nunca: se borra. Sin posición conocida (0,0 local) va con la última
-     * guardada; si no hay ninguna, espera al próximo ciclo.
+     * Registro de una foto; null si ya no está en la cola. Sacada sin ninguna
+     * posición conocida, sale sin `lat`/`lon`; si el servidor no la tomó así,
+     * los intentos siguientes usan la última posición que haya.
      */
-    private suspend fun buildPhoto(asset: Long, row: AttachmentEntity): IngestPoint? {
-        val file = File(row.localPath)
-        if (!withContext(Dispatchers.IO) { file.exists() }) {
-            android.util.Log.e(TAG, "Foto ${row.id} sin archivo: se descarta")
-            attachmentDao.deleteByIds(listOf(row.id))
-            return null
+    private suspend fun buildPhoto(asset: Long, id: Long): IngestPoint? {
+        val row = queueDao.row(id) ?: return null
+        val jpeg = try {
+            queueDao.photo(id)
+        } catch (e: android.database.sqlite.SQLiteException) {
+            android.util.Log.e(TAG, "La foto $id no se pudo leer", e)
+            null
         }
-        // Un error de lectura (pasajero) no es "sin archivo": se saltea esta vez.
-        val bytes = try {
-            withContext(Dispatchers.IO) { file.readBytes() }
-        } catch (e: IOException) {
-            photoFailed(row.id)
-            return null
-        }
-        val known = !(row.latitude == 0.0 && row.longitude == 0.0)
-        val position = if (known) row.latitude to row.longitude
-            else locationDao.getMostRecent()?.let { it.latitude to it.longitude }
-            ?: run {
-                // Espera fija: apenas haya una posición tiene que poder salir.
-                photoBackoff[row.id] = (SystemClock.elapsedRealtime() + PHOTO_BACKOFF_START_MS) to 0L
-                return null
-            }
-        return IngestMapper.photo(
-            assetId = asset,
-            type = row.type,
-            timeMs = row.timestamp,
-            latitude = position.first,
-            longitude = position.second,
-            batteryPct = batteryNow(),
-            jpeg = bytes
+        if (jpeg == null) { photoFailed(id); return null }
+        val last = if (row.lat == null && photoBackoff.containsKey(id)) locationDao.getMostRecent(prefs.lastForeignPositionId()) else null
+        val complete = if (last == null) row else row.copy(
+            lat = IngestMapper.round5(last.latitude), lon = IngestMapper.round5(last.longitude)
         )
-    }
-
-    /**
-     * Timeout o corte con red disponible: un nuevo intento en [RETRY_DELAY_MS],
-     * mientras quede algo pendiente. Sin red no se insiste: el envío vuelve
-     * con el próximo punto o con WorkManager. Con el teléfono en reposo
-     * profundo (Doze) el reintento puede demorarse: es un intento extra,
-     * no reemplaza a WorkManager.
-     */
-    @Synchronized
-    private fun scheduleRetry() {
-        if (retryJob?.isActive == true) return
-        retryJob = appScope.launch {
-            var attempts = 0
-            while (attempts < MAX_RETRIES) {
-                delay(RETRY_DELAY_MS)
-                attempts++
-                if (!networkUtil.isOnline()) return@launch
-                val ok = try {
-                    mutex.withLock { retryLight() }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // 400, 401, 403 o error del servidor: lo retoma el ciclo normal.
-                    true
-                }
-                if (ok) return@launch
-            }
-        }
-    }
-
-    /** Reintento del envío liviano: true si salió; false si hay que volver a probar. */
-    private suspend fun retryLight(): Boolean {
-        val asset = prefs.assetId()?.toLongOrNull() ?: return true
-        return try {
-            sendLight(asset)
-            true
-        } catch (e: IOException) {
-            false
-        } finally {
-            runCatching { DataUsage.sample(prefs, prefs.authorizationSnapshot()?.id) }
-        }
+        return IngestMapper.record(asset, complete, jpeg)
     }
 
     @Volatile
@@ -598,84 +671,56 @@ class IngestSender @Inject constructor(
     /** Anota el último 200 para las métricas, como mucho una vez cada 30 s. */
     private suspend fun markOk() {
         val now = System.currentTimeMillis()
-        if (now - lastOkWrittenAt < 30_000L) return
+        if (now - lastOkWrittenAt in 0 until 30_000L) return
         lastOkWrittenAt = now
         prefs.setLastIngestOkAt(now)
     }
 
-    private fun batteryNow(): Int? = BatteryUtil.getLevel(context).takeIf { it >= 0 }
-
-    /**
-     * Evento con la velocidad y el rumbo de la posición GPS más cercana en el
-     * tiempo (hasta [EVENT_FIX_WINDOW_MS] antes o después).
-     */
-    private suspend fun EventEntity.toIngest(asset: Long, bat: Int?): IngestPoint {
-        val fix = locationDao.getNearestFix(timestamp, EVENT_FIX_WINDOW_MS)
-        return IngestMapper.event(
-            assetId = asset,
-            eventId = IngestMapper.eventId(type) ?: IngestMapper.EVENT_POSITION,
-            timeMs = timestamp,
-            latitude = latitude,
-            longitude = longitude,
-            batteryPct = bat,
-            speedMs = fix?.speed,
-            headingDeg = fix?.heading
-        )
-    }
-
-    private fun LocationEntity.toIngest(asset: Long) = if (isHeartbeat) IngestMapper.heartbeat(
-        assetId = asset,
-        sentAtMs = timestamp,
-        latitude = latitude,
-        longitude = longitude,
-        batteryPct = battery
-    ) else IngestMapper.position(
-        assetId = asset,
-        fixTimeMs = timestamp,
-        latitude = latitude,
-        longitude = longitude,
-        speedMs = speed,
-        headingDeg = heading,
-        batteryPct = battery
-    )
-
-    private sealed class Item(val time: Long, val record: IngestPoint) {
-        class Event(val row: EventEntity, time: Long, record: IngestPoint) : Item(time, record)
-        class Point(val row: LocationEntity, time: Long, record: IngestPoint) : Item(time, record)
-    }
-
     companion object {
         private const val TAG = "IngestSender"
-        /** Carpeta de las fotos pendientes (la misma de AttachmentRepository). */
+        /** Carpeta donde se comprimen las fotos (la misma de AttachmentRepository). */
         private const val PHOTO_DIR = "cargo_photos"
         /** Carpeta de la caché con lo que se comparte (la misma de MapScreen). */
         private const val SHARED_DIR = "shared"
         private const val SHARED_MIN_AGE_MS = 15 * 60_000L
-        // Topes del lote liviano: con más pendiente, el siguiente sale enseguida.
-        const val MAX_EVENTS = 200
-        const val MAX_POINTS = 500
+        /** Cada cuánto se mira si hay red y algo pendiente (Matías, 26/12/2026). */
+        const val CHECK_EVERY_MS = 5_000L
+        /** Espera después de una falla del servidor o de la conexión. */
+        const val RETRY_DELAY_MS = 15_000L
+        /** Espera después de un 403 (el operador revocó el acceso); corta, por si se reactiva. */
+        const val REVOKED_DELAY_MS = 60_000L
+        /** Registros por lote; con más pendiente, el siguiente sale enseguida. */
+        const val MAX_BATCH = 500
+        /** Lote de prueba después de una falla. */
+        const val PROBE_BATCH = 25
+        private const val MAX_SOS = 100
+        private val SOS_ID = IngestMapper.EVENT_IDS.getValue(com.rusertech.mobile.domain.model.EventType.SOS.code)
         /** Fotos por ciclo (cada una en su pedido). */
         const val MAX_PHOTOS_PER_CYCLE = 5
         /** Espera de una foto que falló: 1 min, después el doble, hasta 1 h. */
         const val PHOTO_BACKOFF_START_MS = 60_000L
         const val PHOTO_BACKOFF_MAX_MS = 3_600_000L
-        /** Ventana para tomar velocidad y rumbo de un evento. */
-        const val EVENT_FIX_WINDOW_MS = 60_000L
-        const val RETRY_DELAY_MS = 15_000L
-        const val MAX_RETRIES = 40
-        /** Registros rechazados con 400: no se vuelven a probar por 10 min. */
+        /** Registro rechazado: se prueba a los 10 min, después el doble, hasta 6 h. */
         const val REJECT_QUARANTINE_MS = 10 * 60_000L
-        /** Un SOS rechazado se vuelve a probar al minuto. */
+        const val REJECT_QUARANTINE_MAX_MS = 6 * 3_600_000L
+        /** Tope del envío dentro del wakelock del latido y espera si no alcanza. */
+        const val QUICK_SEND_MS = 10_000L
+        private const val QUICK_WAIT_START_MS = 60_000L
+        private const val QUICK_WAIT_MAX_MS = 5 * 60_000L
+        /** Un SOS rechazado se vuelve a probar al minuto, después el doble, hasta 10 min. */
         const val SOS_QUARANTINE_MS = 60_000L
         private const val HTTP_OK = 200
         private const val CODE_UNREADABLE = -1
+        /** 200 con `received: 0`: se trata como un registro rechazado. */
+        private const val CODE_NONE_TAKEN = 422
+        /** El rechazo es del registro, no del servidor. */
+        private val RECORD_CODES = setOf(400, 422)
         /** El problema puede ser de un registro o del tamaño: vale partir el lote. */
         private val SPLIT_CODES = setOf(400, 413, 422, 500)
-        /**
-         * Rechazos seguidos antes de cortar: aislar un registro en un lote de
-         * 700 lleva 11, más un margen.
-         */
+        /** Rechazos seguidos antes de cortar: aislar uno entre 500 lleva 10, más un margen. */
         const val MAX_FAILS_IN_A_ROW = 14
+        /** Ídem mientras no entra nada: pocos pedidos, de un registro. */
+        const val MAX_FAILS_PROBING = 3
         /** Ids salteados por consulta (SQLite admite hasta 999 parámetros). */
         const val MAX_SKIP = 900
         const val PURGE_EVERY_MS = 5 * 60_000L

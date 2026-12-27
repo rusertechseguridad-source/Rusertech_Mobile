@@ -8,7 +8,8 @@ import androidx.room.PrimaryKey
     tableName = "tracking_events",
     indices = [
         Index(value = ["isSynced", "timestamp"]),
-        Index(value = ["timestamp"])
+        Index(value = ["timestamp"]),
+        Index(value = ["queueId"])
     ]
 )
 data class EventEntity(
@@ -21,9 +22,10 @@ data class EventEntity(
     val metadataJson: String = "{}",
     val tripId: String? = null,
     val isSynced: Boolean = false,
-    // true = el evento se creó SIN ninguna posición disponible y espera el
-    // primer fix de GPS para completar sus coordenadas. Mientras esté en true,
-    // el sync NO lo envía (jamás mandar un evento con lat/lng 0,0).
+    // true = el evento se creó SIN ninguna posición disponible: sus
+    // coordenadas acá son un 0,0 de relleno, que no se muestra ni se envía. Al
+    // servidor sale enseguida, sin lat/lon; si el primer fix llega antes de
+    // que salga, se completa.
     val awaitingFix: Boolean = false,
     // 1.2.0: patente y autorización vigentes al guardar la fila (R1). El
     // payload usa estas y no las de la identidad al momento de enviar.
@@ -32,5 +34,8 @@ data class EventEntity(
     // DNI del conductor al guardar la fila (no el del que esté activado al enviar).
     val documentId: String? = null,
     // Estado operativo declarado al guardar la fila (DriverState).
-    val driverState: String? = null
+    val driverState: String? = null,
+    // Fila de la cola `events` que lleva este registro al servidor. Al
+    // confirmarse el envío esa fila se borra y esta queda como enviada.
+    val queueId: Long? = null
 )

@@ -2,9 +2,8 @@ package com.rusertech.mobile.domain.model
 
 /**
  * Tipos de evento que la app puede producir.
- * El `code` es lo que se envía en el campo Code del HubRawPayload.
- * El operador debe mapear estos códigos en el diccionario del avl_user mobile
- * dentro del dashboard Rusertech Web.
+ * El `code` identifica al evento en el teléfono; al servidor viaja como
+ * número (`IngestMapper.EVENT_IDS`).
  *
  * FIX-10: MOB_STOP queda RESIGNIFICADO como "Parada no declarada" — es la señal
  * de seguridad (vehículo detenido >5 min sin que el conductor declare nada).

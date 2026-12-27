@@ -48,7 +48,7 @@ class EventsViewModel @Inject constructor(
         viewModelScope.launch {
             val identity = userRepository.userIdentity.firstOrNull() ?: return@launch
             // Sin fix de GPS se pasa null — NUNCA 0,0. EventRepository resuelve:
-            // última posición conocida (staleLocation) o encolar hasta el primer fix.
+            // última posición conocida (staleLocation) o ninguna.
             // B6: el detalle (categoría de incidente, tipo de checkpoint) va en
             // metadata — el diccionario MOB_ no crece.
             // A1: fix reciente o null (el evento sale como posición vieja).

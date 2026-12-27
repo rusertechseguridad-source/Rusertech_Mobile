@@ -6,11 +6,13 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "pending_attachments",
-    indices = [Index(value = ["isUploaded", "timestamp"])]
+    indices = [Index(value = ["isUploaded", "timestamp"]), Index(value = ["queueId"])]
 )
 data class AttachmentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val localPath: String,       // ruta al JPEG comprimido en almacenamiento privado
+    // Vacío desde la v8: el JPEG va en la cola (`events.photo`). Con ruta, es
+    // una foto anterior que todavía no pasó a la cola.
+    val localPath: String,
     val type: String,            // AttachmentType.code
     val notes: String = "",
     // 0.0/0.0 = posición desconocida al sacar la foto (sin fix ni historial).
@@ -27,5 +29,8 @@ data class AttachmentEntity(
     val plate: String? = null,
     val authorizationId: String? = null,
     // DNI del conductor al guardar la fila (no el del que esté activado al enviar).
-    val documentId: String? = null
+    val documentId: String? = null,
+    // Fila de la cola `events` que lleva este registro al servidor. Al
+    // confirmarse el envío esa fila se borra y esta queda como enviada.
+    val queueId: Long? = null
 )

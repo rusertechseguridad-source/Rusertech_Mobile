@@ -199,14 +199,19 @@ es cambiar ese archivo.
 | `assetID` | entero | `assetID` del 201 de `/activate` (no cambia nunca) |
 | `datetime` | texto | UTC, sin milisegundos. Hora del fix GPS; en un evento o foto, cuándo ocurrió; en un latido, cuándo se emitió |
 | `eventID` | entero | Tabla abajo |
-| `lat`, `lon` | número | 5 decimales |
+| `lat`, `lon` | número | 5 decimales. No van si el teléfono nunca tuvo una posición (a confirmar con el servidor, P-88) |
 | `speed` | entero | km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va |
 | `course` | entero | 0 a 359, 0 si el GPS no da rumbo. En un evento, igual que `speed` |
 | `bat` | entero | % en negativo, 0 a -100; no va si no se conoce |
 | `photo` | texto | Solo en fotos (16 a 19): JPEG en base64. Sin foto no se manda |
+| `posAge` | entero | **Próximamente.** Segundos desde la última posición, 0 a 255 (0 = nueva; 255 = 255 s o más, o nunca hubo) |
+| `message` | texto | **Próximamente.** Detalle y nota. Sin texto no se manda |
+
+`posAge` y `message` se empiezan a mandar cuando Matías confirme que `/ingest` los acepta.
+Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS.
 
 Siempre en lote: eventos y posiciones pendientes salen juntos, ordenados por hora
-(topes por pedido: 500 posiciones, 200 eventos). Cada foto sale después en su propia
+(hasta 500 por pedido; 25 en el primero después de una falla). Cada foto sale después en su propia
 lista de 1 registro, para que un SOS no espere detrás de varios MB; los SOS
 salen siempre primero, en su propio lote. Dentro del teléfono cada registro tiene un id propio para marcar o
 borrar lo confirmado; no se envía.
@@ -238,17 +243,18 @@ significado; uno nuevo toma el siguiente libre.
 
 ### Salida
 
-- **200** `{"received": n}`: posiciones y eventos se marcan enviados (las posiciones se borran
-  al cerrar el recorrido; los eventos, a los 7 días). En una foto, con `received` ≥ 1 se borra
-  el archivo del teléfono (la foto sigue en la lista como "Subida" hasta cerrar el recorrido).
+- **200** `{"received": n}`: los registros salen de la cola. El teléfono conserva una copia para el
+  mapa y las métricas hasta cerrar el recorrido o 24 h. En una foto, con `received` ≥ 1 se borra
+  la imagen (sigue en la lista como "Subida").
 - **400, 413, 422 o 500**: no tomado. El lote se parte a la mitad hasta aislar el registro que
-  falla; el resto sale. Los rechazados **se conservan** y se prueban a los 10 minutos (un SOS,
-  al minuto).
-- Timeout o corte de conexión con red: se reintenta cada 15 s (hasta 40 veces).
+  falla; el resto sale. Los rechazados **se conservan** y se prueban a los 10 minutos, después el
+  doble, hasta 6 h (un SOS, al minuto y hasta 10 min). Un 200 con `received: 0` cuenta como rechazo.
+- Mientras quede algo pendiente, la app mira cada 5 s si hay red y lo manda. Timeout, corte o
+  servidor caído: espera 15 s.
 - Una foto que falla (413 por tamaño, 5xx, timeout) espera 1 min, después el doble, hasta 1 h.
 - **401**: la app pide un token nuevo.
 - **403**: acceso dado de baja; la app detiene el seguimiento. No usarlo para otro error.
 - Otro código o sin red: se reintenta.
 
 Sin `assetID` guardado (por ejemplo, teléfono activado por un 409 que no lo recibió), no se
-manda nada y las posiciones esperan en Room.
+manda nada: la app lo avisa y pide un código nuevo; los registros esperan en la cola.

@@ -14,13 +14,18 @@ import androidx.room.RoomDatabase
 // version = 7: plate, authorizationId y documentId en las tres colas, y
 //              driverState en puntos y eventos (1.2.0: cada fila viaja con lo
 //              vigente cuando se registró, R1).
+// version = 8: `events` (cola de envío, tabla de Matías) y `config`; queueId en
+//              las tres tablas anteriores, que pasan a ser las internas (mapa,
+//              métricas e historial).
 @Database(
-    entities = [LocationEntity::class, EventEntity::class, AttachmentEntity::class],
-    version = 7,
+    entities = [LocationEntity::class, EventEntity::class, AttachmentEntity::class, QueueEntity::class, ConfigEntity::class],
+    version = 8,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun locationDao(): LocationDao
     abstract fun eventDao(): EventDao
     abstract fun attachmentDao(): AttachmentDao
+    abstract fun queueDao(): QueueDao
+    abstract fun configDao(): ConfigDao
 }

@@ -1,26 +1,26 @@
 package com.rusertech.mobile.data.repository
 
-import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import kotlinx.coroutines.CancellationException
 
 /**
- * P-34: lo que se anota cuando un lote con eventos sale con 2xx. Lo usan el
- * envío por la API anterior ([EventRepository]) y el de `/ingest`
+ * P-34: lo que se anota cuando un lote con eventos sale con 200
  * ([IngestSender]).
  */
 internal object DeliveryNotes {
     /**
-     * Borra la marca de clave rechazada y anota una entrega atrasada. Corre
+     * [createdAt]: hora de creación de los eventos entregados (ms);
+     * [noticeable], los que pueden mostrar "salió con demora". Borra la
+     * marca de clave rechazada y anota una entrega atrasada. Corre
      * justo antes de marcar los eventos como enviados y nunca lanza: si
      * falla, el envío sigue contando como exitoso y los eventos se marcan
      * igual.
      */
-    suspend fun onDelivered(prefs: UserPreferences, sent: List<EventEntity>) {
-        if (sent.isEmpty()) return
+    suspend fun onDelivered(prefs: UserPreferences, createdAt: List<Long>, noticeable: List<Long> = createdAt) {
+        if (createdAt.isEmpty()) return
         try {
             prefs.setEventSyncAuthFailed(false)
-            noteLateDelivery(prefs, sent)
+            noteLateDelivery(prefs, noticeable)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -39,13 +39,13 @@ internal object DeliveryNotes {
      *   arrancó el sistema en segundo plano (WorkManager con el inicio
      *   automático activo, o el servicio reiniciado), el ajuste funciona.
      */
-    private suspend fun noteLateDelivery(prefs: UserPreferences, sent: List<EventEntity>) {
+    private suspend fun noteLateDelivery(prefs: UserPreferences, createdAt: List<Long>) {
         val now = System.currentTimeMillis()
         val processAgeMs = android.os.SystemClock.elapsedRealtime() -
             android.os.Process.getStartElapsedRealtime()
         if (processAgeMs > EventRepository.LATE_DELIVERY_PROCESS_WINDOW_MS) return
         val processStartedAt = now - processAgeMs
-        if (sent.none { it.timestamp < processStartedAt && now - it.timestamp > EventRepository.UNSENT_STUCK_MS }) return
+        if (createdAt.none { it < processStartedAt && now - it > EventRepository.UNSENT_STUCK_MS }) return
         val info = android.app.ActivityManager.RunningAppProcessInfo()
         android.app.ActivityManager.getMyMemoryState(info)
         if (info.importance > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return

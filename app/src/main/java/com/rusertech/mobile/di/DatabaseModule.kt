@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.rusertech.mobile.data.local.db.*
+import com.rusertech.mobile.data.remote.api.IngestMapper
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -54,15 +55,65 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+/**
+ * Tablas `events` y `config`. Todo lo que estaba sin enviar pasa a `events`,
+ * ya con el formato de envío; no se borra ninguna fila. Las fotos quedan en su
+ * archivo: las pasa a la cola el primer ciclo de envío
+ * (`IngestSender.adoptPhotos`), porque leer imágenes acá podría fallar a la
+ * mitad y dejar la app sin abrir.
+ *
+ * El id de la cola se calcula (id de la fila + desplazamiento) para poder
+ * anotar en cada fila cuál es la suya sin recorrerlas una por una.
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            "CREATE TABLE IF NOT EXISTS `events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`epoch` INTEGER NOT NULL, `eventID` INTEGER NOT NULL, `posAge` INTEGER, `lat` REAL, `lon` REAL, " +
+                "`speed` INTEGER, `course` INTEGER, `bat` INTEGER, `message` TEXT, `photo` BLOB)"
+        )
+        database.execSQL("CREATE TABLE IF NOT EXISTS `config` (`name` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`name`))")
+        for (table in listOf("pending_locations", "tracking_events", "pending_attachments")) {
+            database.execSQL("ALTER TABLE $table ADD COLUMN queueId INTEGER")
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_queueId` ON `$table` (`queueId`)")
+        }
+
+        database.execSQL("UPDATE pending_locations SET queueId = id WHERE isSynced = 0")
+        database.execSQL(
+            "INSERT INTO events (id, epoch, eventID, posAge, lat, lon, speed, course, bat) " +
+                "SELECT queueId, timestamp / 1000, CASE WHEN isHeartbeat = 1 THEN 11 ELSE 0 END, " +
+                "CASE WHEN isHeartbeat = 0 THEN 0 ELSE MIN(255, MAX(0, IFNULL(fixAgeSeconds, 255))) END, " +
+                "ROUND(latitude, 5), ROUND(longitude, 5), " +
+                "CASE WHEN isHeartbeat = 0 THEN CAST(MAX(0, speed) * 3.6 + 0.5 AS INTEGER) END, " +
+                "CASE WHEN isHeartbeat = 0 AND heading >= 0 THEN CAST(heading + 0.5 AS INTEGER) % 360 END, " +
+                "CASE WHEN battery BETWEEN 0 AND 100 THEN -battery END " +
+                "FROM pending_locations WHERE queueId IS NOT NULL"
+        )
+        val offset = database.query("SELECT IFNULL(MAX(id), 0) FROM pending_locations").use { it.moveToFirst(); it.getLong(0) }
+        val eventId = IngestMapper.EVENT_IDS.entries
+            .joinToString(" ", "CASE type ", " END") { "WHEN '${it.key}' THEN ${it.value}" }
+        database.execSQL("UPDATE tracking_events SET queueId = id + $offset WHERE isSynced = 0 AND $eventId IS NOT NULL")
+        database.execSQL(
+            "INSERT INTO events (id, epoch, eventID, posAge, lat, lon, message) " +
+                "SELECT queueId, timestamp / 1000, $eventId, CASE WHEN awaitingFix = 1 THEN 255 END, " +
+                "CASE WHEN awaitingFix = 0 THEN ROUND(latitude, 5) END, " +
+                "CASE WHEN awaitingFix = 0 THEN ROUND(longitude, 5) END, NULLIF(TRIM(notes), '') " +
+                "FROM tracking_events WHERE queueId IS NOT NULL"
+        )
+    }
+}
+
 @Module @InstallIn(SingletonComponent::class)
 object DatabaseModule {
     @Provides @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "rusertech_db")
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .build()
 
     @Provides fun provideLocationDao(db: AppDatabase): LocationDao = db.locationDao()
     @Provides fun provideEventDao(db: AppDatabase): EventDao = db.eventDao()
     @Provides fun provideAttachmentDao(db: AppDatabase): AttachmentDao = db.attachmentDao()
+    @Provides fun provideQueueDao(db: AppDatabase): QueueDao = db.queueDao()
+    @Provides fun provideConfigDao(db: AppDatabase): ConfigDao = db.configDao()
 }

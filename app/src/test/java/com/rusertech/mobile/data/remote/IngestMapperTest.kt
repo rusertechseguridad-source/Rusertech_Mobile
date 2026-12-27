@@ -1,5 +1,6 @@
 package com.rusertech.mobile.data.remote
 
+import com.rusertech.mobile.data.local.db.QueueRow
 import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.IngestPoint
 import kotlinx.serialization.json.Json
@@ -16,22 +17,49 @@ class IngestMapperTest {
     // La misma configuración que usa la app (explicitNulls = false: lo null no se envía).
     private val json = com.rusertech.mobile.di.NetworkModule.provideJson()
 
+    private fun row(eventID: Int = 0, lat: Double? = -37.47555, message: String? = null) = QueueRow(
+        id = 9, epoch = 1_796_860_135L, eventID = eventID, posAge = 0, lat = lat, lon = lat?.let { -69.35324 },
+        speed = 10, course = 123, bat = -65, message = message
+    )
+
+    private fun encode(p: IngestPoint) = json.parseToJsonElement(
+        json.encodeToString(kotlinx.serialization.builtins.ListSerializer(IngestPoint.serializer()), listOf(p))
+    ).jsonArray[0].jsonObject
+
     @Test
-    fun `posicion con el formato del ejemplo del servidor`() {
-        val p = IngestMapper.position(
-            assetId = 38L,
-            fixTimeMs = java.time.Instant.parse("2026-12-09T23:48:55.734Z").toEpochMilli(),
-            latitude = -37.4755549, longitude = -69.353244,
-            speedMs = 2.78f, headingDeg = 123.4f, batteryPct = 65
-        )
+    fun `registro con el formato del servidor`() {
+        val p = IngestMapper.record(38L, row())
         assertEquals(38L, p.assetId)
-        assertEquals("2026-12-09T23:48:55Z", p.datetime)
+        assertEquals(java.time.Instant.ofEpochSecond(1_796_860_135L).toString(), p.datetime)
+        assertEquals(20, p.datetime.length)
         assertEquals(0, p.eventID)
-        assertEquals(-37.47555, p.lat, 0.0)
-        assertEquals(-69.35324, p.lon, 0.0)
+        assertEquals(-37.47555, p.lat!!, 0.0)
         assertEquals(10, p.speed)
-        assertEquals(123, p.course)
-        assertEquals(if (IngestMapper.BATTERY_NEGATIVE) -65 else 65, p.bat)
+        assertEquals(-65, p.bat)
+        // El id de la cola y epoch son internos.
+        assertEquals(setOf("assetID", "datetime", "eventID", "lat", "lon", "speed", "course", "bat"), encode(p).keys)
+    }
+
+    @Test
+    fun `sin posicion el registro sale sin lat ni lon`() {
+        val obj = encode(IngestMapper.record(38L, row(eventID = 1, lat = null)))
+        assertFalse(obj.containsKey("lat"))
+        assertFalse(obj.containsKey("lon"))
+    }
+
+    @Test
+    fun `antiguedad de la posicion en segundos con tope`() {
+        assertEquals(0, IngestMapper.posAge(0))
+        assertEquals(31, IngestMapper.posAge(31))
+        assertEquals(255, IngestMapper.posAge(900))
+        assertEquals(255, IngestMapper.posAge(null))
+    }
+
+    @Test
+    fun `velocidad y redondeo`() {
+        assertEquals(10, IngestMapper.speedKmh(2.78f))
+        assertNull(IngestMapper.speedKmh(Float.NaN))
+        assertEquals(-37.47555, IngestMapper.round5(-37.4755549), 0.0)
     }
 
     @Test
@@ -69,25 +97,6 @@ class IngestMapperTest {
     }
 
     @Test
-    fun `evento y latido sin velocidad ni rumbo`() {
-        val e = IngestMapper.event(38L, 1, 0L, -34.6, -58.4, 50)
-        assertEquals(1, e.eventID)
-        assertNull(e.speed)
-        assertNull(e.course)
-        val h = IngestMapper.heartbeat(38L, 61_000L, -34.6, -58.4, null)
-        assertEquals(IngestMapper.EVENT_HEARTBEAT, h.eventID)
-        assertEquals("1970-01-01T00:01:01Z", h.datetime)
-        assertNull(h.bat)
-    }
-
-    @Test
-    fun `evento con la velocidad y el rumbo de la posicion cercana`() {
-        val e = IngestMapper.event(38L, 2, 0L, -34.6, -58.4, 50, speedMs = 10f, headingDeg = 359.6f)
-        assertEquals(36, e.speed)
-        assertEquals(0, e.course)
-    }
-
-    @Test
     fun `auth viaja en el campo auth`() {
         val obj = json.parseToJsonElement(
             json.encodeToString(com.rusertech.mobile.data.remote.api.AuthRequest.serializer(), com.rusertech.mobile.data.remote.api.AuthRequest("x"))
@@ -98,20 +107,10 @@ class IngestMapperTest {
 
     @Test
     fun `la foto viaja en photo en base64 y sin foto el campo no se envia`() {
-        val jpeg = byteArrayOf(1, 2, 3)
-        val p = IngestMapper.photo(38L, "CARGO_START", 0L, -34.6, -58.4, 50, jpeg)
-        assertEquals(16, p.eventID)
-        assertEquals("AQID", p.photo)
-        val withPhoto = json.parseToJsonElement(
-            json.encodeToString(kotlinx.serialization.builtins.ListSerializer(IngestPoint.serializer()), listOf(p))
-        ).jsonArray[0].jsonObject
-        assertEquals("AQID", withPhoto["photo"]!!.jsonPrimitive.content)
-        assertFalse(withPhoto.containsKey("pic"))
-        val e = IngestMapper.event(38L, 1, 0L, -34.6, -58.4, 50)
-        val noPhoto = json.parseToJsonElement(
-            json.encodeToString(kotlinx.serialization.builtins.ListSerializer(IngestPoint.serializer()), listOf(e))
-        ).jsonArray[0].jsonObject
-        assertFalse(noPhoto.containsKey("photo"))
+        val photo = encode(IngestMapper.record(38L, row(eventID = IngestMapper.photoId("CARGO_START")), byteArrayOf(1, 2, 3)))
+        assertEquals("16", photo["eventID"]!!.jsonPrimitive.content)
+        assertEquals("AQID", photo["photo"]!!.jsonPrimitive.content)
+        assertFalse(encode(IngestMapper.record(38L, row(eventID = 1))).containsKey("photo"))
     }
 
     @Test

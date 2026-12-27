@@ -1,5 +1,6 @@
 package com.rusertech.mobile.data.remote.api
 
+import com.rusertech.mobile.data.local.db.QueueRow
 import com.rusertech.mobile.domain.model.AttachmentType
 import com.rusertech.mobile.domain.model.EventType
 import kotlinx.serialization.SerialName
@@ -21,12 +22,12 @@ data class IngestPoint(
     val datetime: String,
     /** Tipo de registro (entero): [IngestMapper.EVENT_POSITION] para una posición. */
     val eventID: Int,
-    /** Grados, 5 decimales. */
-    val lat: Double,
-    val lon: Double,
+    /** Grados, 5 decimales. null = el teléfono nunca tuvo una posición. */
+    val lat: Double? = null,
+    val lon: Double? = null,
     /** km/h, entero. */
     val speed: Int? = null,
-    /** Rumbo en grados, 0 a 360. */
+    /** Rumbo en grados, 0 a 359. */
     val course: Int? = null,
     /** Batería; signo según [IngestMapper.BATTERY_NEGATIVE]. */
     val bat: Int? = null,
@@ -34,7 +35,11 @@ data class IngestPoint(
      * Foto en base64 (JPEG), campo `photo`. Solo en los registros de foto
      * ([IngestMapper.PHOTO_IDS]); en el resto no se envía el campo.
      */
-    val photo: String? = null
+    val photo: String? = null,
+    /** Segundos desde la última posición, 0 a 255 (ver [IngestMapper.SEND_POS_AGE_AND_MESSAGE]). */
+    val posAge: Int? = null,
+    /** Nota y detalle del evento; sin texto no se envía el campo. */
+    val message: String? = null
 )
 
 /** Respuesta 200 de `/ingest`. */
@@ -93,48 +98,31 @@ object IngestMapper {
     /** Un tipo de foto desconocido viaja como "otra foto". */
     fun photoId(type: String): Int = PHOTO_IDS[type] ?: PHOTO_IDS.getValue(AttachmentType.OTHER.code)
 
-    /** Una foto: hora y posición de la toma, batería al enviar y el JPEG en base64. */
-    fun photo(
-        assetId: Long,
-        type: String,
-        timeMs: Long,
-        latitude: Double,
-        longitude: Double,
-        batteryPct: Int?,
-        jpeg: ByteArray
-    ) = IngestPoint(
-        assetId = assetId,
-        datetime = isoSeconds(timeMs),
-        eventID = photoId(type),
-        lat = round5(latitude),
-        lon = round5(longitude),
-        bat = battery(batteryPct),
-        photo = java.util.Base64.getEncoder().encodeToString(jpeg)
-    )
-
     /**
-     * Un evento: la posición donde ocurrió y la batería al momento del envío.
-     * Velocidad y rumbo, de la posición GPS más cercana en el tiempo (el
-     * evento no los guarda); sin una posición cercana, no se mandan.
+     * `posAge` y `message` ya se guardan en la cola, pero viajan recién cuando
+     * Matías confirme que `/ingest` los acepta: un campo desconocido podría
+     * hacer rechazar el lote. Ahí se pone en true.
      */
-    fun event(
-        assetId: Long,
-        eventId: Int,
-        timeMs: Long,
-        latitude: Double,
-        longitude: Double,
-        batteryPct: Int?,
-        speedMs: Float? = null,
-        headingDeg: Float? = null
-    ) = IngestPoint(
+    const val SEND_POS_AGE_AND_MESSAGE = false
+
+    /** Tope de `posAge`; también significa "nunca hubo una posición". */
+    const val POS_AGE_MAX = 255
+
+    fun posAge(ageSeconds: Long?): Int = ageSeconds?.coerceIn(0, POS_AGE_MAX.toLong())?.toInt() ?: POS_AGE_MAX
+
+    /** Fila de la cola → registro de `/ingest`. [jpeg]: solo en las fotos. */
+    fun record(assetId: Long, row: QueueRow, jpeg: ByteArray? = null) = IngestPoint(
         assetId = assetId,
-        datetime = isoSeconds(timeMs),
-        eventID = eventId,
-        lat = round5(latitude),
-        lon = round5(longitude),
-        speed = speedMs?.let { speedKmh(it) },
-        course = headingDeg?.let { course(it) },
-        bat = battery(batteryPct)
+        datetime = isoSeconds(row.epoch * 1000),
+        eventID = row.eventID,
+        lat = row.lat,
+        lon = row.lon,
+        speed = row.speed,
+        course = row.course,
+        bat = row.bat,
+        photo = jpeg?.let { java.util.Base64.getEncoder().encodeToString(it) },
+        posAge = if (SEND_POS_AGE_AND_MESSAGE) row.posAge else null,
+        message = if (SEND_POS_AGE_AND_MESSAGE) row.message else null
     )
 
     /**
@@ -142,41 +130,6 @@ object IngestMapper {
      * 12/12/2026), aunque el Swagger del servidor diga 0 a 100.
      */
     const val BATTERY_NEGATIVE = true
-
-    fun position(
-        assetId: Long,
-        fixTimeMs: Long,
-        latitude: Double,
-        longitude: Double,
-        speedMs: Float,
-        headingDeg: Float,
-        batteryPct: Int?
-    ) = IngestPoint(
-        assetId = assetId,
-        datetime = isoSeconds(fixTimeMs),
-        eventID = EVENT_POSITION,
-        lat = round5(latitude),
-        lon = round5(longitude),
-        speed = speedKmh(speedMs),
-        course = course(headingDeg),
-        bat = battery(batteryPct)
-    )
-
-    /** Latido con la última posición conocida, fechado a la hora del envío. */
-    fun heartbeat(
-        assetId: Long,
-        sentAtMs: Long,
-        latitude: Double,
-        longitude: Double,
-        batteryPct: Int?
-    ) = IngestPoint(
-        assetId = assetId,
-        datetime = isoSeconds(sentAtMs),
-        eventID = EVENT_HEARTBEAT,
-        lat = round5(latitude),
-        lon = round5(longitude),
-        bat = battery(batteryPct)
-    )
 
     fun isoSeconds(ms: Long): String = Instant.ofEpochMilli(ms).truncatedTo(ChronoUnit.SECONDS).toString()
 

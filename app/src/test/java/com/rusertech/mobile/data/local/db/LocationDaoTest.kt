@@ -30,9 +30,9 @@ class LocationDaoTest {
     }
 
     @Test fun markSyncedExcludesFromUnsynced() = runTest {
-        val id = dao.insert(LocationEntity(latitude = 0.0, longitude = 0.0, accuracy = 10f,
-            speed = 0f, heading = 0f, altitude = 0.0, battery = 100, timestamp = System.currentTimeMillis()))
-        dao.markSynced(listOf(id))
+        dao.insert(LocationEntity(latitude = 0.0, longitude = 0.0, accuracy = 10f,
+            speed = 0f, heading = 0f, altitude = 0.0, battery = 100, timestamp = System.currentTimeMillis(), queueId = 70))
+        dao.markSynced(listOf(70))
         assertTrue(dao.getUnsynced().isEmpty())
     }
 

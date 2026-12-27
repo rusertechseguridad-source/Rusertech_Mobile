@@ -35,7 +35,12 @@ class SyncWorker @AssistedInject constructor(
     }
 
     override suspend fun doWork(): Result {
-        val identity = userPreferences.snapshot() ?: return Result.failure()
+        val identity = userPreferences.snapshot()
+        if (identity == null) {
+            // Dado de baja: no hay nada que enviar, pero lo viejo se borra igual.
+            runCatching { eventRepository.purgeSent() }
+            return Result.failure()
+        }
         return try {
             // FIX-2: primero el cierre de viaje pendiente (si lo hay) — así los
             // puntos que siguen ya no llevan un tripId que debería estar cerrado.

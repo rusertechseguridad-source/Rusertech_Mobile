@@ -14,12 +14,8 @@ interface LocationDao {
     @Query("SELECT * FROM pending_locations WHERE isSynced = 0 ORDER BY timestamp ASC LIMIT :limit")
     suspend fun getUnsynced(limit: Int = 50): List<LocationEntity>
 
-    /** Como [getUnsynced], salteando los que el servidor rechazó en este ciclo. */
-    @Query("SELECT * FROM pending_locations WHERE isSynced = 0 AND id NOT IN (:skip) ORDER BY timestamp ASC LIMIT :limit")
-    suspend fun getUnsyncedExcept(skip: List<Long>, limit: Int = 50): List<LocationEntity>
-
-    @Query("UPDATE pending_locations SET isSynced = 1 WHERE id IN (:ids)")
-    suspend fun markSynced(ids: List<Long>)
+    @Query("UPDATE pending_locations SET isSynced = 1 WHERE queueId IN (:queueIds)")
+    suspend fun markSynced(queueIds: List<Long>)
 
     /** Borra lo enviado anterior a [before]; la última posición se conserva siempre. */
     @Query("DELETE FROM pending_locations WHERE isSynced = 1 AND timestamp < :before AND id != (SELECT MAX(id) FROM pending_locations)")
@@ -75,9 +71,15 @@ interface LocationDao {
      * orden de guardado (id autoincremental), no por timestamp: los puntos
      * llevan la hora GPS y los heartbeats la del teléfono, y mezclarlas puede
      * elegir una fila que no es la última (P-10).
+     *
+     * [afterId]: último id de la activación anterior del teléfono; la posición
+     * de otro conductor no se usa como propia.
      */
-    @Query("SELECT * FROM pending_locations ORDER BY id DESC LIMIT 1")
-    suspend fun getMostRecent(): LocationEntity?
+    @Query("SELECT * FROM pending_locations WHERE id > :afterId ORDER BY id DESC LIMIT 1")
+    suspend fun getMostRecent(afterId: Long = 0): LocationEntity?
+
+    @Query("SELECT COALESCE(MAX(id), 0) FROM pending_locations")
+    suspend fun lastId(): Long
 
     /** FIX-7: purga total en logout — los puntos no llevan identidad propia. */
     @Query("DELETE FROM pending_locations")

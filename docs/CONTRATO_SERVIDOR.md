@@ -108,7 +108,7 @@ Respuesta 200 que la app entiende (nombres en español o en inglés; solo
   "id": 12345,
   "foto": "<base64 JPG, PNG o WEBP>",
   "perfil": "camion | custodia",
-  "config": { "heartbeatIntervalMinutes": 5, "intervalIdleSeconds": 30 }
+  "config": { "stopThresholdMinutes": 5, "intervalIdleSeconds": 25 }
 }
 ```
 
@@ -116,8 +116,10 @@ Respuesta 200 que la app entiende (nombres en español o en inglés; solo
   usa la selfie de la activación.
 - `perfil`: `custodia` / `custody` → custodia; cualquier otro valor o sin el
   campo → camión. Ver `PERFILES.md`.
-- `config`: los 7 parámetros de `OperationalConfig` (los mismos nombres que
-  el login de 1.1.x). Lo que no venga usa el default del perfil.
+- `config`: los 6 parámetros de `OperationalConfig` (los mismos nombres que
+  el login de 1.1.x; `heartbeatIntervalMinutes` ya no se usa: el registro es
+  cada 30 s, fijo). Los intervalos de GPS tienen tope de 25 s: un valor mayor
+  se toma como 25. Lo que no venga usa el default del perfil.
 
 Los demás pedidos llevan `Authorization: Bearer <token>`.
 
@@ -133,10 +135,20 @@ Detalle en `servidor_propio/openapi.yaml`.
 Desde el 15/12/2026 todo sale en lote: eventos y posiciones juntos, ordenados
 por hora; los SOS, siempre primero y en su propio lote; cada foto después, en
 su propia lista de 1 registro (un SOS nunca espera detrás de una foto). Un 403
-detiene el seguimiento: solo para un acceso dado de baja. Con el 200, el archivo de la foto se borra del
-teléfono; las posiciones quedan para el mapa y las métricas hasta que se
-cierra el recorrido y los eventos, 7 días. El servidor tiene que aceptar
+detiene el seguimiento: solo para un acceso dado de baja. Con el 200, cada registro sale de la cola y la
+imagen de la foto se borra; una copia de posiciones y eventos queda para el
+mapa y las métricas hasta cerrar el recorrido o 24 h. El servidor tiene que aceptar
 pedidos de al menos 1 MB (una foto pesa hasta ~700 KB en base64).
+
+Acordado con Matías el 26/12/2026:
+
+- **`posAge`** (entero, 0 a 255) y **`message`** (texto) se suman a `/ingest`.
+  La app ya los guarda; los manda cuando Matías confirme que el método los
+  acepta. Sin texto, `message` no va.
+- **Un registro cada 30 s como mucho**, haya o no GPS.
+- **Sin ninguna posición**, el registro va sin `lat`/`lon`. A confirmar que el
+  servidor lo toma (P-88).
+- Más adelante, un método *push* del servidor para casos puntuales.
 
 ### Números de `eventID` (propuestos por Rusertech el 10/12/2026)
 

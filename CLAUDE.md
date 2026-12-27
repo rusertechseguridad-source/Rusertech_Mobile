@@ -56,6 +56,16 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
   custodia y todo lo de viaje (el servidor todavía no tiene esos métodos).
   Reporte `2026-12-08_app_1.3.0.md`.
 
+- **Room v8 (26/12/2026, rama `v1.3.0`):** cola `events` (diseño de Matías,
+  se vacía con el 200), `config` con las credenciales cifradas y las tres
+  tablas internas para mapa y métricas (24 h o cierre). Registro cada 30 s como
+  mucho, haya o no GPS; sin posición sale sin `lat`/`lon`. Tablas en
+  `docs/BASE_LOCAL.md`, reglas en `docs/DECISIONES.md`, a confirmar con Matías
+  en P-88. Tres rondas de auditoría sin ❌ abiertos y 129 tests. Sin probar en
+  el teléfono: antes de instalar, copiar la base y `files/datastore/`, y usar
+  `install -r` (el código de activación es de un solo uso). Reporte
+  `2026-12-26_room_v8_cola.md`, con la lista de pruebas.
+
 - 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
   código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
   (activación, canje, viaje, puntos, migración 6→7 y cierre). APK de debug
@@ -232,10 +242,10 @@ FusedLocationProvider, Foreground Service, osmdroid.
    (`androidx.compose.runtime.saveable.rememberSaveable`,
    `kotlinx.serialization.json.jsonObject/jsonPrimitive`,
    `androidx.compose.ui.graphics.toArgb`, etc.).
-9. Migraciones de Room: siempre aditivas y encadenadas (hoy v6,
-   `MIGRATION_2_3` … `MIGRATION_5_6` en `DatabaseModule.kt`). Nunca
+9. Migraciones de Room: siempre aditivas y encadenadas (hoy v8,
+   `MIGRATION_2_3` … `MIGRATION_7_8` en `DatabaseModule.kt`). Nunca
    destructive migration.
-10. Config operativa remota (7 parámetros) llega en el login; los defaults
+10. Config operativa remota (6 parámetros) llega en el login; los defaults
     locales en `OperationalConfig.kt` son obligatorios.
 11. Marca white-label: todo lo de marca vive en el bloque MARCA de
     `strings.xml` (+ theme + gráficos). Nada hardcodeado en el código.

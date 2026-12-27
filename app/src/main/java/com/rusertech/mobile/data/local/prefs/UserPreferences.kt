@@ -19,6 +19,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
+import com.rusertech.mobile.data.local.db.ConfigDao
+import com.rusertech.mobile.data.local.db.ConfigEntity
+import androidx.datastore.preferences.core.Preferences
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,7 +33,8 @@ private val Context.dataStore by preferencesDataStore(name = "rusertech_prefs")
 
 @Singleton
 class UserPreferences @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val configDao: ConfigDao
 ) {
     private object Keys {
         val DOCUMENT_ID = stringPreferencesKey("document_id")
@@ -60,7 +68,6 @@ class UserPreferences @Inject constructor(
         // Configuración operativa remota (llega en el login, por tenant).
         // Solo se guardan los valores que el backend envió; lo ausente se
         // resuelve con los defaults de OperationalConfig al leer.
-        val OP_HEARTBEAT_MIN = intPreferencesKey("op_heartbeat_interval_minutes")
         val OP_STOP_THRESHOLD_MIN = intPreferencesKey("op_stop_threshold_minutes")
         val OP_INTERVAL_MOVING_S = intPreferencesKey("op_interval_moving_seconds")
         val OP_INTERVAL_IDLE_S = intPreferencesKey("op_interval_idle_seconds")
@@ -73,7 +80,12 @@ class UserPreferences @Inject constructor(
         val INSTALLATION_ID = stringPreferencesKey("installation_id")
         val ACTIVATION_REQUEST_ID = stringPreferencesKey("activation_request_id")
         // Credencial del teléfono cifrada con Android Keystore (SecureStore).
+        // Hasta la v7 de la base estaba acá; hoy, en la tabla `config`.
         val DEVICE_TOKEN_ENC = stringPreferencesKey("device_token_enc")
+        /** Hay token / código en la tabla `config`: los flujos de la pantalla miran esto. */
+        val HAS_TOKEN = booleanPreferencesKey("has_token")
+        val HAS_ACTIVATION = booleanPreferencesKey("has_activation")
+        val LAST_FOREIGN_POSITION = androidx.datastore.preferences.core.longPreferencesKey("last_foreign_position")
         val DRIVER_NAME = stringPreferencesKey("driver_name")
         val AUTH_ID = stringPreferencesKey("auth_id")
         val AUTH_PLATE = stringPreferencesKey("auth_plate")
@@ -108,9 +120,97 @@ class UserPreferences @Inject constructor(
     }
 
     companion object {
+        /** Nombres en la tabla `config` (valores cifrados con [SecureStore]). */
+        private const val CONFIG_ACTIVATION_ID = "activationID"
+        private const val CONFIG_ASSET_ID = "assetID"
+        private const val CONFIG_TOKEN = "token"
+
         /** avl_user compartido de ingesta mobile (User_avl del payload). */
         const val MOBILE_AVL_USER_CODE = "Rusertech_Mobile"
     }
+
+    // ------------------------------------------------------------------
+    // Credenciales: código de activación, assetID y token, cifrados en la
+    // tabla `config`. DataStore solo guarda si están ([Keys.HAS_TOKEN],
+    // [Keys.HAS_ACTIVATION]), para que la identidad cambie en una sola
+    // escritura.
+    // ------------------------------------------------------------------
+    private val credentialMutex = Mutex()
+    @Volatile private var credentialsReady = false
+
+    /**
+     * Una vez por proceso, antes de tocar cualquier credencial:
+     * - pasa a `config` lo que las versiones anteriores tenían en DataStore.
+     *   Primero copia y después borra: si el proceso muere en el medio, se
+     *   repite. El código de activación es de un solo uso, no se puede perder;
+     * - acomoda las marcas de DataStore a lo que hay en `config`.
+     */
+    private suspend fun prepareCredentials() {
+        if (credentialsReady) return
+        credentialMutex.withLock {
+            if (credentialsReady) return
+            val old = context.dataStore.data.first()
+            // Pair explícito: `clave to valor` arma una entrada de DataStore.
+            val moves = listOf(
+                Pair(Keys.ACTIVATION_ID_ENC, CONFIG_ACTIVATION_ID),
+                Pair(Keys.ASSET_ID_ENC, CONFIG_ASSET_ID),
+                Pair(Keys.DEVICE_TOKEN_ENC, CONFIG_TOKEN)
+            )
+            for ((key, name) in moves) old[key]?.let { configDao.put(ConfigEntity(name, it)) }
+            val hasToken = configDao.get(CONFIG_TOKEN) != null
+            val hasActivation = configDao.get(CONFIG_ACTIVATION_ID) != null
+            val upToDate = moves.none { old[it.first] != null } &&
+                (old[Keys.HAS_ACTIVATION] == true) == hasActivation &&
+                (hasToken || old[Keys.HAS_TOKEN] != true)
+            // La copia ya se confirmó en la base; esto la baja del todo al
+            // disco antes de borrar el original. Si no se puede, sigue igual.
+            if (moves.any { old[it.first] != null }) try {
+                val busy = configDao.run(androidx.sqlite.db.SimpleSQLiteQuery("PRAGMA wal_checkpoint(FULL)"))
+                if (busy != 0) android.util.Log.w("UserPreferences", "Base ocupada: copia sin bajar del todo al disco")
+            } catch (e: android.database.SQLException) {
+                android.util.Log.w("UserPreferences", "No se pudo bajar la copia al disco", e)
+            }
+            if (!upToDate) context.dataStore.edit { prefs ->
+                val movedToken = prefs[Keys.DEVICE_TOKEN_ENC] != null
+                moves.forEach { prefs.remove(it.first) }
+                if (hasActivation) prefs[Keys.HAS_ACTIVATION] = true else prefs.remove(Keys.HAS_ACTIVATION)
+                // Un token guardado sin su marca es un registro a medias: se
+                // pide otro con /auth en vez de darlo por bueno.
+                if (movedToken) prefs[Keys.HAS_TOKEN] = true
+                else if (!hasToken) prefs.remove(Keys.HAS_TOKEN)
+            }
+            credentialsReady = true
+        }
+    }
+
+    /** [prepareCredentials] para los flujos: si falla, siguen con lo que haya. */
+    private suspend fun prepareCredentialsQuietly() {
+        try {
+            prepareCredentials()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("UserPreferences", "No se pudieron preparar las credenciales", e)
+        }
+    }
+
+    private suspend fun putCredential(name: String, encrypted: String) {
+        prepareCredentials()
+        credentialMutex.withLock { configDao.put(ConfigEntity(name, encrypted)) }
+    }
+
+    /** Borra [name] solo si todavía vale [value]: no pisa uno recién guardado. */
+    private suspend fun dropCredential(name: String, value: String): Boolean = credentialMutex.withLock {
+        (configDao.get(name) == value).also { if (it) configDao.remove(listOf(name)) }
+    }
+
+    private suspend fun readCredential(name: String): String? {
+        prepareCredentials()
+        return configDao.get(name)
+    }
+
+    private fun hasToken(prefs: Preferences) =
+        prefs[Keys.HAS_TOKEN] == true || prefs[Keys.DEVICE_TOKEN_ENC] != null
 
     // ------------------------------------------------------------------
     // Credencial del teléfono (Bearer). Cache en memoria para el
@@ -126,7 +226,12 @@ class UserPreferences @Inject constructor(
      */
     fun bearerToken(): String? {
         if (!tokenLoaded && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            runBlocking(Dispatchers.IO) { loadToken() }
+            try {
+                runBlocking(Dispatchers.IO) { loadToken() }
+            } catch (e: android.database.SQLException) {
+                // OkHttp solo tolera IOException: cualquier otra cierra la app.
+                throw java.io.IOException("No se pudo leer la credencial", e)
+            }
         }
         return tokenCache
     }
@@ -136,19 +241,23 @@ class UserPreferences @Inject constructor(
 
     private suspend fun loadToken() = withContext(Dispatchers.IO) {
         val generation = tokenGeneration
-        val enc = context.dataStore.data.first()[Keys.DEVICE_TOKEN_ENC]
+        val enc = readCredential(CONFIG_TOKEN)
         if (enc == null) {
             if (generation == tokenGeneration) { tokenCache = null; tokenLoaded = true }
             return@withContext
         }
         when (val r = SecureStore.decrypt(enc)) {
-            is SecureStore.Decrypted.Ok ->
-                if (generation == tokenGeneration) { tokenCache = r.plain; tokenLoaded = true }
+            // Solo si sigue guardado el mismo: no revive uno recién borrado.
+            is SecureStore.Decrypted.Ok -> credentialMutex.withLock {
+                if (generation == tokenGeneration && configDao.get(CONFIG_TOKEN) == enc) {
+                    tokenCache = r.plain; tokenLoaded = true
+                }
+            }
             SecureStore.Decrypted.Permanent -> {
                 // La clave ya no existe: teléfono sin activar. Solo se borra si
                 // sigue guardada la misma (no una credencial recién aprobada).
                 android.util.Log.e("UserPreferences", "La credencial guardada no se puede leer: hay que activar de nuevo")
-                context.dataStore.edit { if (it[Keys.DEVICE_TOKEN_ENC] == enc) it.remove(Keys.DEVICE_TOKEN_ENC) }
+                if (dropCredential(CONFIG_TOKEN, enc)) context.dataStore.edit { it.remove(Keys.HAS_TOKEN) }
                 if (generation == tokenGeneration) { tokenCache = null; tokenLoaded = true }
             }
             // Keystore ocupado: no se marca como cargada, el próximo pedido reintenta.
@@ -174,17 +283,20 @@ class UserPreferences @Inject constructor(
     // ------------------------------------------------------------------
 
     /** true si el teléfono quedó registrado con un código (haya o no token). */
-    suspend fun hasActivationId(): Boolean = context.dataStore.data.first()[Keys.ACTIVATION_ID_ENC] != null
+    suspend fun hasActivationId(): Boolean = readCredential(CONFIG_ACTIVATION_ID) != null
 
     /** Código guardado tras el 201 de /activate (o un 409 propio). */
     suspend fun saveActivationId(activationId: String) {
         val enc = withContext(Dispatchers.IO) { SecureStore.encrypt(activationId) }
-        context.dataStore.edit { it[Keys.ACTIVATION_ID_ENC] = enc; it.remove(Keys.ACTIVATION_REVOKED) }
+        putCredential(CONFIG_ACTIVATION_ID, enc)
+        context.dataStore.edit { it[Keys.HAS_ACTIVATION] = true; it.remove(Keys.ACTIVATION_REVOKED) }
     }
 
     /** true mientras haya un código de activación guardado. */
-    val hasActivation: Flow<Boolean> = context.dataStore.data.map { it[Keys.ACTIVATION_ID_ENC] != null }
+    val hasActivation: Flow<Boolean> = context.dataStore.data
+        .map { it[Keys.HAS_ACTIVATION] == true || it[Keys.ACTIVATION_ID_ENC] != null }
         .distinctUntilChanged()
+        .onStart { prepareCredentialsQuietly() }
 
     /** Aviso "el operador dio de baja esta activación" pendiente de mostrar. */
     suspend fun activationRevokedNotice(): Boolean = context.dataStore.data.first()[Keys.ACTIVATION_REVOKED] == true
@@ -199,12 +311,12 @@ class UserPreferences @Inject constructor(
      * lo borra: hay que activar de nuevo.
      */
     suspend fun activationId(): String? = withContext(Dispatchers.IO) {
-        val enc = context.dataStore.data.first()[Keys.ACTIVATION_ID_ENC] ?: return@withContext null
+        val enc = readCredential(CONFIG_ACTIVATION_ID) ?: return@withContext null
         when (val r = SecureStore.decrypt(enc)) {
             is SecureStore.Decrypted.Ok -> r.plain
             SecureStore.Decrypted.Permanent -> {
                 android.util.Log.e("UserPreferences", "El código de activación guardado no se puede leer")
-                context.dataStore.edit { if (it[Keys.ACTIVATION_ID_ENC] == enc) it.remove(Keys.ACTIVATION_ID_ENC) }
+                if (dropCredential(CONFIG_ACTIVATION_ID, enc)) context.dataStore.edit { it.remove(Keys.HAS_ACTIVATION) }
                 null
             }
             SecureStore.Decrypted.Transient -> null
@@ -214,17 +326,54 @@ class UserPreferences @Inject constructor(
     /** null lo borra: un registro nuevo sin assetID no hereda el anterior. */
     suspend fun saveAssetId(assetId: String?) {
         val enc = assetId?.let { withContext(Dispatchers.IO) { SecureStore.encrypt(it) } }
-        context.dataStore.edit { if (enc != null) it[Keys.ASSET_ID_ENC] = enc else it.remove(Keys.ASSET_ID_ENC) }
+        if (enc != null) putCredential(CONFIG_ASSET_ID, enc) else removeCredentials(CONFIG_ASSET_ID)
+        assetCache = assetId
     }
+
+    private suspend fun removeCredentials(vararg names: String) {
+        prepareCredentials()
+        credentialMutex.withLock { configDao.remove(names.toList()) }
+    }
+
+    /**
+     * false: activado, pero el servidor nunca le dio (o se perdió) el assetID.
+     * Con el Keystore ocupado es true: el dato está, y no se le puede pedir
+     * otro código al conductor por una falla pasajera.
+     */
+    suspend fun hasAssetId(): Boolean = withContext(Dispatchers.IO) {
+        val enc = readCredential(CONFIG_ASSET_ID) ?: return@withContext false
+        when (val r = SecureStore.decrypt(enc)) {
+            is SecureStore.Decrypted.Ok -> r.plain.toLongOrNull() != null
+            SecureStore.Decrypted.Permanent -> false
+            SecureStore.Decrypted.Transient -> true
+        }
+    }
+
+    /** Último id de posición de la activación anterior (0 = ninguna). */
+    suspend fun lastForeignPositionId(): Long = context.dataStore.data.first()[Keys.LAST_FOREIGN_POSITION] ?: 0L
+
+    suspend fun setLastForeignPositionId(id: Long) {
+        context.dataStore.edit { it[Keys.LAST_FOREIGN_POSITION] = id }
+    }
+
+    /** assetID en claro: se usa en cada envío y descifrarlo pasa por el Keystore. */
+    @Volatile private var assetCache: String? = null
 
     /** assetID en claro, o null si no hay o el Keystore no lo puede leer. */
     suspend fun assetId(): String? = withContext(Dispatchers.IO) {
-        val enc = context.dataStore.data.first()[Keys.ASSET_ID_ENC] ?: return@withContext null
-        (SecureStore.decrypt(enc) as? SecureStore.Decrypted.Ok)?.plain
+        assetCache?.let { return@withContext it }
+        val enc = readCredential(CONFIG_ASSET_ID) ?: return@withContext null
+        val plain = (SecureStore.decrypt(enc) as? SecureStore.Decrypted.Ok)?.plain
+        // Solo si sigue guardado el mismo: no revive uno recién borrado.
+        if (plain != null) credentialMutex.withLock { if (configDao.get(CONFIG_ASSET_ID) == enc) assetCache = plain }
+        plain
     }
 
     suspend fun clearActivationId() {
-        context.dataStore.edit { it.remove(Keys.ACTIVATION_ID_ENC); it.remove(Keys.ASSET_ID_ENC) }
+        assetCache = null
+        removeCredentials(CONFIG_ACTIVATION_ID, CONFIG_ASSET_ID)
+        assetCache = null
+        context.dataStore.edit { it.remove(Keys.HAS_ACTIVATION) }
     }
 
     /** Sesión de /auth: token cifrado, nombre, id y perfil del conductor. */
@@ -252,17 +401,19 @@ class UserPreferences @Inject constructor(
      * da por perdida: solo la permanente la borra (ver [loadToken]).
      */
     suspend fun isDeviceActivated(): Boolean {
-        if (context.dataStore.data.first()[Keys.DEVICE_TOKEN_ENC] == null) return false
+        prepareCredentials()
+        if (!hasToken(context.dataStore.data.first())) return false
         if (!tokenLoaded) loadToken()
-        return context.dataStore.data.first()[Keys.DEVICE_TOKEN_ENC] != null
+        return hasToken(context.dataStore.data.first()) && readCredential(CONFIG_TOKEN) != null
     }
 
     /** Activación aprobada: guarda la credencial cifrada y los datos del conductor. */
     suspend fun saveDeviceActivation(token: String, documentId: String, driverName: String) {
         val enc = withContext(Dispatchers.IO) { SecureStore.encrypt(token) }
         tokenGeneration++
+        putCredential(CONFIG_TOKEN, enc)
         context.dataStore.edit { prefs ->
-            prefs[Keys.DEVICE_TOKEN_ENC] = enc
+            prefs[Keys.HAS_TOKEN] = true
             if (documentId.isNotBlank()) prefs[Keys.DOCUMENT_ID] = documentId.trim()
             if (driverName.isNotBlank()) prefs[Keys.DRIVER_NAME] = driverName.trim()
         }
@@ -279,9 +430,13 @@ class UserPreferences @Inject constructor(
      */
     suspend fun clearDevice() {
         tokenGeneration++
+        // Primero las credenciales: si el proceso muere en el medio, el próximo
+        // arranque acomoda las marcas y la activación no revive.
+        removeCredentials(CONFIG_ACTIVATION_ID, CONFIG_ASSET_ID, CONFIG_TOKEN)
+        assetCache = null; tokenCache = null; tokenLoaded = true
         context.dataStore.edit { prefs ->
             listOf(
-                Keys.DEVICE_TOKEN_ENC, Keys.ACTIVATION_REQUEST_ID, Keys.AUTH_ID, Keys.AUTH_PLATE,
+                Keys.HAS_TOKEN, Keys.HAS_ACTIVATION, Keys.DEVICE_TOKEN_ENC, Keys.ACTIVATION_REQUEST_ID, Keys.AUTH_ID, Keys.AUTH_PLATE,
                 Keys.AUTH_TYPE, Keys.AUTH_PROFILE, Keys.AUTH_TRIP_ID,
                 Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
                 Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE,
@@ -383,7 +538,7 @@ class UserPreferences @Inject constructor(
         // 1.3.0: /auth no trae el DNI; sin él, la fila lleva el id del
         // conductor en el servidor (P-84). La identidad no depende del DNI:
         // sin identidad el SOS no se guarda.
-        if (prefs[Keys.DEVICE_TOKEN_ENC] != null) {
+        if (hasToken(prefs)) {
             return@map UserIdentity(
                 documentId = doc?.takeIf { it.isNotBlank() } ?: prefs[Keys.DRIVER_ID] ?: "",
                 plate = prefs[Keys.AUTH_PLATE] ?: "",
@@ -399,7 +554,7 @@ class UserPreferences @Inject constructor(
         val apiKey = prefs[Keys.API_KEY] ?: ""
         if (!doc.isNullOrBlank() && !plate.isNullOrBlank())
             UserIdentity(doc, plate, actCode, avlCode, apiKey) else null
-    }
+    }.onStart { prepareCredentialsQuietly() }
 
     val isTracking: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.IS_TRACKING] ?: false
@@ -580,7 +735,6 @@ class UserPreferences @Inject constructor(
         // Los defaults dependen del perfil (docs/PERFILES.md).
         val d = if (prefs[Keys.DRIVER_PROFILE] == "custody") OperationalConfig.CUSTODY else OperationalConfig()
         OperationalConfig(
-            heartbeatIntervalMinutes = prefs[Keys.OP_HEARTBEAT_MIN] ?: d.heartbeatIntervalMinutes,
             stopThresholdMinutes = prefs[Keys.OP_STOP_THRESHOLD_MIN] ?: d.stopThresholdMinutes,
             intervalMovingSeconds = prefs[Keys.OP_INTERVAL_MOVING_S] ?: d.intervalMovingSeconds,
             intervalIdleSeconds = prefs[Keys.OP_INTERVAL_IDLE_S] ?: d.intervalIdleSeconds,
@@ -602,7 +756,6 @@ class UserPreferences @Inject constructor(
      */
     suspend fun saveOperationalConfig(dto: OperationalConfigDto?) {
         context.dataStore.edit { prefs ->
-            prefs.remove(Keys.OP_HEARTBEAT_MIN)
             prefs.remove(Keys.OP_STOP_THRESHOLD_MIN)
             prefs.remove(Keys.OP_INTERVAL_MOVING_S)
             prefs.remove(Keys.OP_INTERVAL_IDLE_S)
@@ -610,8 +763,6 @@ class UserPreferences @Inject constructor(
             prefs.remove(Keys.OP_MAX_ACCURACY_M)
             prefs.remove(Keys.OP_AUTO_RESUME_MIN)
             if (dto == null) return@edit
-            dto.heartbeatIntervalMinutes?.takeIf { it in 1..120 }
-                ?.let { prefs[Keys.OP_HEARTBEAT_MIN] = it }
             dto.stopThresholdMinutes?.takeIf { it in 1..120 }
                 ?.let { prefs[Keys.OP_STOP_THRESHOLD_MIN] = it }
             dto.intervalMovingSeconds?.takeIf { it in 1..300 }
@@ -632,6 +783,10 @@ class UserPreferences @Inject constructor(
 
     suspend fun clear() {
         tokenGeneration++
+        // Primero las credenciales: si el proceso muere en el medio, el próximo
+        // arranque acomoda las marcas y la activación no revive.
+        removeCredentials(CONFIG_ACTIVATION_ID, CONFIG_ASSET_ID, CONFIG_TOKEN)
+        assetCache = null; tokenCache = null; tokenLoaded = true
         // La instalación conserva su id (es su identidad ante la activación).
         context.dataStore.edit { prefs ->
             val installation = prefs[Keys.INSTALLATION_ID]

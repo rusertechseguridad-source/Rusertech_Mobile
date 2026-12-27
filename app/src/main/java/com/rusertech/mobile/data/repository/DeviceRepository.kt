@@ -64,6 +64,8 @@ class DeviceRepository @Inject constructor(
         const val MSG_OFFLINE = "Sin conexión, probá de nuevo"
         const val MSG_RATE = "Demasiados intentos, esperá unos minutos"
         const val MSG_ACTIVATE_FAILED = "No se pudo activar. Intentá de nuevo en un momento."
+        const val MSG_NO_ASSET = "La activación quedó incompleta: así no se envía nada, tampoco un SOS. " +
+            "Pedile un código nuevo al operador."
         const val AUTH_REUSE_MS = 60_000L
         /** Autorización local del modo de prueba (solo APK debug). */
         const val LOCAL_TEST_AUTH_PREFIX = "local-test-"
@@ -79,6 +81,25 @@ class DeviceRepository @Inject constructor(
 
     /** Registrado con /activate pero todavía sin token de /auth. */
     suspend fun needsAuthRetry(): Boolean = prefs.hasActivationId() && !prefs.isDeviceActivated()
+
+    /**
+     * Mensaje si el teléfono está activado pero sin `assetID` (se perdió la
+     * respuesta de /activate): sin él no sale ningún registro. null = está bien.
+     */
+    suspend fun missingAssetMessage(): String? =
+        if (prefs.hasActivationId() && !prefs.hasAssetId()) MSG_NO_ASSET else null
+
+    /** Registrado y con sesión; sin `assetID` hay que cargar otro código. */
+    private suspend fun activated(): ActivateResult =
+        missingAssetMessage()?.let { ActivateResult.Rejected(it) } ?: ActivateResult.Done
+
+    /** Las posiciones anteriores a esta activación pueden ser de otro conductor. */
+    private suspend fun saveNewActivation(code: String) = authLock.withLock {
+        // Una sesión reciente es del código anterior: se pide otra.
+        lastAuthOkAt = 0L
+        prefs.setLastForeignPositionId(locationDao.lastId())
+        prefs.saveActivationId(code)
+    }
 
     sealed interface ActivateResult {
         /** Registrado y con sesión: sigue el menú. */
@@ -113,7 +134,12 @@ class DeviceRepository @Inject constructor(
      * `POST /auth`. Un 409 puede ser este mismo teléfono (una respuesta
      * perdida): se prueba /auth antes de darlo por usado.
      */
-    suspend fun activate(rawCode: String, selfieJpeg: ByteArray): ActivateResult {
+    suspend fun activate(rawCode: String, selfieJpeg: ByteArray): ActivateResult =
+        // El código es de un solo uso: salir de la pantalla no puede cortar el
+        // pedido ni el guardado de la respuesta.
+        withContext(NonCancellable) { register(rawCode, selfieJpeg) }
+
+    private suspend fun register(rawCode: String, selfieJpeg: ByteArray): ActivateResult {
         val code = rawCode.trim().lowercase()
         if (!networkUtil.isOnline()) return ActivateResult.Failed(MSG_OFFLINE)
         var assetId: String? = null
@@ -148,7 +174,7 @@ class DeviceRepository @Inject constructor(
                     Log.e(TAG, "No se pudo guardar el assetID: ${e.javaClass.simpleName}")
                 }
                 try {
-                    prefs.saveActivationId(code)
+                    saveNewActivation(code)
                     // Es una clave: solo el APK de prueba (debug) la muestra en el
                     // log, para cotejarla con el servidor. La release nunca.
                     if (com.rusertech.mobile.BuildConfig.DEBUG) {
@@ -162,7 +188,7 @@ class DeviceRepository @Inject constructor(
                 DriverPhoto.save(context, selfieJpeg)
                 prefs.setDriverPhotoAt(System.currentTimeMillis())
                 when (authenticate()) {
-                    AuthOutcome.OK -> ActivateResult.Done
+                    AuthOutcome.OK -> activated()
                     AuthOutcome.OFFLINE -> ActivateResult.Registered(
                         "Teléfono registrado. Falta validar el ingreso: reintentá cuando haya señal."
                     )
@@ -175,13 +201,20 @@ class DeviceRepository @Inject constructor(
                 }
             }
             status == 409 -> {
-                prefs.saveActivationId(code)
+                try {
+                    saveNewActivation(code)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "No se pudo guardar el código: ${e.javaClass.simpleName}")
+                    return ActivateResult.Failed("No se pudo guardar el código. Liberá espacio en el teléfono y tocá ACTIVAR de nuevo.")
+                }
                 when (authenticate()) {
                     AuthOutcome.OK -> {
                         // Este mismo teléfono ya lo había activado: la selfie
                         // de ahora queda como foto del conductor.
                         if (DriverPhoto.save(context, selfieJpeg)) prefs.setDriverPhotoAt(System.currentTimeMillis())
-                        ActivateResult.Done
+                        activated()
                     }
                     // Sin red no se sabe si es este teléfono: se conserva el
                     // código para reintentar, no se lo da por usado.
@@ -232,6 +265,10 @@ class DeviceRepository @Inject constructor(
                         // borra nada y se reintenta como si faltara señal.
                         Log.e(TAG, "/auth respondió ${res.code()} sin token")
                         AuthOutcome.OFFLINE
+                    } else if (!prefs.hasActivationId() || prefs.activationId().let { it != null && it != code }) {
+                        // Se dio de baja o se cambió el código mientras viajaba
+                        // el pedido: esta sesión ya no corresponde.
+                        AuthOutcome.NO_CODE
                     } else {
                         onSession(session)
                         lastAuthOkAt = System.currentTimeMillis()

@@ -8,6 +8,7 @@
     <cloud-backup>
         <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="driver_photo" />
+        <exclude domain="file" path="cargo_photos/" />
         <exclude domain="database" path="rusertech_db" />
         <exclude domain="database" path="rusertech_db-wal" />
         <exclude domain="database" path="rusertech_db-shm" />
@@ -15,6 +16,7 @@
     <device-transfer>
         <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="driver_photo" />
+        <exclude domain="file" path="cargo_photos/" />
         <exclude domain="database" path="rusertech_db" />
         <exclude domain="database" path="rusertech_db-wal" />
         <exclude domain="database" path="rusertech_db-shm" />

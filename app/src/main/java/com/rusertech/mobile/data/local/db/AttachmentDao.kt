@@ -11,12 +11,15 @@ interface AttachmentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: AttachmentEntity): Long
 
-    @Query("SELECT * FROM pending_attachments WHERE isUploaded = 0 ORDER BY timestamp ASC LIMIT :limit")
-    suspend fun getUnuploaded(limit: Int = 10): List<AttachmentEntity>
+    /** Fotos de versiones anteriores que todavía están en un archivo, fuera de la cola. */
+    @Query("SELECT * FROM pending_attachments WHERE isUploaded = 0 AND queueId IS NULL ORDER BY timestamp ASC")
+    suspend fun getNotQueued(): List<AttachmentEntity>
 
-    /** Como [getUnuploaded], salteando las que el servidor rechazó en este ciclo. */
-    @Query("SELECT * FROM pending_attachments WHERE isUploaded = 0 AND id NOT IN (:skip) ORDER BY timestamp ASC LIMIT :limit")
-    suspend fun getUnuploadedExcept(skip: List<Long>, limit: Int): List<AttachmentEntity>
+    @Query("SELECT COUNT(*) FROM pending_attachments WHERE id = :id AND isUploaded = 0 AND queueId IS NULL")
+    suspend fun countNotQueued(id: Long): Int
+
+    @Query("UPDATE pending_attachments SET queueId = :queueId, localPath = '' WHERE id = :id")
+    suspend fun setQueued(id: Long, queueId: Long)
 
     /** Fila sin archivo (no se puede enviar nunca): se borra. */
     @Query("DELETE FROM pending_attachments WHERE id IN (:ids)")
@@ -30,8 +33,12 @@ interface AttachmentDao {
     @Query("DELETE FROM pending_attachments WHERE isUploaded = 1 AND (:current IS NULL OR authorizationId IS NULL OR authorizationId != :current)")
     suspend fun purgeUploadedOutside(current: String?)
 
-    @Query("UPDATE pending_attachments SET isUploaded = 1, remoteUrl = :url WHERE id = :id")
-    suspend fun markUploaded(id: Long, url: String)
+    /** Ídem por antigüedad: las subidas antes de [before]. */
+    @Query("DELETE FROM pending_attachments WHERE isUploaded = 1 AND timestamp < :before")
+    suspend fun purgeUploaded(before: Long)
+
+    @Query("UPDATE pending_attachments SET isUploaded = 1, localPath = '' WHERE queueId IN (:queueIds)")
+    suspend fun markUploaded(queueIds: List<Long>)
 
     @Query("SELECT * FROM pending_attachments ORDER BY timestamp DESC LIMIT :limit")
     fun getRecent(limit: Int = 20): Flow<List<AttachmentEntity>>

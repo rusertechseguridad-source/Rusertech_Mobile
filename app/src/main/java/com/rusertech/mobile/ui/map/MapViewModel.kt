@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.rusertech.mobile.data.local.db.EventDao
 import com.rusertech.mobile.data.local.db.EventEntity
 import com.rusertech.mobile.data.local.db.LocationDao
+import com.rusertech.mobile.data.local.db.LocationEntity
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.MapApi
 import com.rusertech.mobile.data.remote.api.NominatimResponse
@@ -107,7 +108,13 @@ class MapViewModel @Inject constructor(
             val cleared = prefs.trailClearedAt.first()
             val base = trip?.startedAt ?: (System.currentTimeMillis() - 12 * 3_600_000L)
             val since = maxOf(base, cleared)
-            _trailPoints.value = locationDao.getTrackSince(since)
+            // Detenido sin GPS hay un latido cada 30 s en el mismo lugar: de
+            // cada tramo quedan el primero y el último.
+            val rows = locationDao.getTrackSince(since)
+            fun same(a: LocationEntity?, b: LocationEntity?) = a != null && b != null && a.isHeartbeat && b.isHeartbeat &&
+                a.latitude == b.latitude && a.longitude == b.longitude
+            _trailPoints.value = rows
+                .filterIndexed { i, p -> !(same(rows.getOrNull(i - 1), p) && same(p, rows.getOrNull(i + 1))) }
                 .map {
                     TrailPoint(
                         point = GeoPoint(it.latitude, it.longitude),
