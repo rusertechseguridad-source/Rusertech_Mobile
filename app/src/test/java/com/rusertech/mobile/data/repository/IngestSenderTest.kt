@@ -245,7 +245,7 @@ class IngestSenderTest {
         photo(auth = "A")
         coEvery { prefs.authorizationSnapshot() } returns mockk(relaxed = true) { every { id } returns "A" }
         point(auth = "A")
-        server = { batch -> if (batch.any { it.photo != null }) ok(0) else ok(batch.size) }
+        server = { batch -> if (batch.any { it.photo != null }) error(500) else ok(batch.size) }
         sender.sendAll()
         assertEquals("el servidor no la tomó: la foto sigue", 1, queued())
         assertEquals(2, requests.size)
@@ -335,6 +335,7 @@ class IngestSenderTest {
 
     /** Una foto de una versión anterior, en archivo, pasa a la cola y sale. */
     @Test fun oldPhotoFileIsAdopted() = runBlocking {
+        scope.cancel()
         val file = File(context.filesDir, "cargo_photos/vieja.jpg").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
         db.attachmentDao().insert(AttachmentEntity(localPath = file.absolutePath, type = "CARGO_END", latitude = -34.6, longitude = -58.4, timestamp = t0))
         db.attachmentDao().insert(AttachmentEntity(localPath = "/no/existe.jpg", type = "OTHER", latitude = 0.0, longitude = 0.0, timestamp = t0))
@@ -374,14 +375,36 @@ class IngestSenderTest {
         }
     }
 
-    /** Un 200 que no guardó nada no borra el SOS. */
-    @Test fun a200WithNothingReceivedKeepsTheRecord() = runBlocking {
-        val sos = event()
+    /** `accepted: 0` es un repetido que el servidor ya tiene: con el 200 sale de la cola. */
+    @Test fun aRepeatedRecordIsDelivered() = runBlocking {
+        val sos = event(); point(); photo()
         server = { ok(0) }
+        assertTrue(sender.sendUrgent(sos.queueId!!))
+        sender.sendAll()
+        assertEquals(0, queued())
+        assertEquals(0, db.eventDao().getUnsynced().size)
+        assertTrue(db.attachmentDao().getRecent().first().single().isUploaded)
+    }
+
+    /** El 200 entrega el lote entero, con repetidos adentro o sin `accepted`. */
+    @Test fun a200DeliversTheWholeBatch() = runBlocking {
+        scope.cancel()
+        for (body in listOf(IngestResponse(1), IngestResponse(null))) {
+            sender = newSender()
+            point(t0); point(t0 + 30_000)
+            server = { Response.success(body) }
+            assertEquals(2, sender.sendAll())
+            assertEquals(0, queued())
+        }
+    }
+
+    /** Un 200 que no es del servidor (no se puede leer) no borra ni el SOS ni la foto. */
+    @Test fun anUnreadable200KeepsEverything() = runBlocking {
+        val sos = event(); photo()
+        server = { throw kotlinx.serialization.SerializationException("<html>") }
         assertEquals(false, sender.sendUrgent(sos.queueId!!))
         try { sender.sendAll() } catch (_: IllegalStateException) {}
-        assertEquals(1, queued())
-        assertEquals(1, db.eventDao().getUnsynced().size)
+        assertEquals(2, queued())
     }
 
     /** Dado de baja no sale nada, aunque quede un assetID guardado. */

@@ -2,6 +2,7 @@ package com.rusertech.mobile.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.rusertech.mobile.BuildConfig
+import com.rusertech.mobile.data.remote.api.Routes
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.data.remote.interceptor.AuthInterceptor
 import dagger.Module
@@ -41,6 +42,16 @@ object NetworkModule {
                     redactHeader("X-Installation-Id")
                     redactHeader("Set-Cookie")
                 })
+                // Respuesta 200 de /ingest: solo cantidades. El resto de los
+                // cuerpos no se registra: un error podría repetir lo enviado.
+                addInterceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    if (response.code == 200 && chain.request().url.encodedPath.endsWith("/" + Routes.INGEST)) {
+                        runCatching { response.peekBody(300).string() }
+                            .onSuccess { android.util.Log.d("IngestSender", "/ingest HTTP ${response.code}: $it") }
+                    }
+                    response
+                }
             }
         }.build()
 

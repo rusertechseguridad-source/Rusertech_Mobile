@@ -8,7 +8,7 @@ interface TrackingApi {
 
     /**
      * Servidor propio: `POST /ingest` con una lista de [IngestPoint] y el
-     * Bearer (lo agrega AuthInterceptor). 200 = `{"received": n}`. Es el único
+     * Bearer (lo agrega AuthInterceptor). 200 = `{"accepted": n}`. Es el único
      * envío de datos: posiciones, eventos y fotos.
      */
     @POST(Routes.INGEST)

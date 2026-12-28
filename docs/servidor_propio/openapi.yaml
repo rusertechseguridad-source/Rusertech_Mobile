@@ -212,8 +212,8 @@ paths:
           número asignado no cambia de significado.
         - Eventos: la posición y la batería del momento en que ocurrieron; `speed` y `course` de la
           posición GPS más cercana en el tiempo (hasta 60 s). Sin una cercana, no se mandan.
-          Las notas y el detalle del evento (categoría del incidente, lugar de la parada) van a ir
-          en `message` cuando el servidor lo acepte.
+          Las notas y el detalle del evento (categoría del incidente, lugar de la parada) van
+          en `message`; sin texto, el campo no se manda.
         - Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS (sin una
           posición nueva, el latido 11). Con el teléfono dormido por Android puede estirarse.
         - `lat`/`lon`: redondeados a 5 decimales (~1 m).
@@ -228,8 +228,8 @@ paths:
         - Campos opcionales sin valor: no se mandan (no van como `null`).
 
         Respuestas: 200 = recibido: los registros salen de la cola del teléfono, que conserva una
-        copia para el mapa y las métricas hasta cerrar el recorrido o 24 h. En una foto, el 200 con
-        `received` ≥ 1 borra la imagen. 400, 413, 422 o 500 = no tomado: la app
+        copia para el mapa y las métricas hasta cerrar el recorrido o 24 h. En una foto, el 200
+        borra la imagen. `accepted` cuenta solo los registros nuevos (0 = repetido). 400, 413, 422 o 500 = no tomado: la app
         parte el lote a la mitad hasta aislar el registro que falla y manda el resto; **no
         descarta** los rechazados y los vuelve a probar a los 10 minutos, después el doble, hasta 6 h (un SOS, al minuto y hasta 10 min). 401 = token vencido o inválido: la app pide uno nuevo. **403 =
         acceso dado de baja: la app detiene el seguimiento; no usarlo para ningún otro error.** Timeout o
@@ -274,11 +274,15 @@ paths:
               schema:
                 type: object
                 properties:
-                  received:
+                  accepted:
                     type: integer
-                    description: Cantidad de registros recibidos.
+                    description: Cantidad de registros nuevos. Un repetido no suma.
+                  elapsedMs:
+                    type: integer
+                    description: Milisegundos que tardó el servidor.
               example:
-                received: 2
+                accepted: 2
+                elapsedMs: 35
         '400':
           description: Cuerpo inválido. La app aísla el registro inválido partiendo el lote, manda el resto y conserva el rechazado (lo repite a los 10 minutos, después más espaciado).
         '401':
@@ -376,7 +380,7 @@ components:
           description: "**Próximamente** (la app lo manda cuando el servidor confirme que lo acepta). Segundos desde la última posición: 0 = posición nueva; 255 = 255 s o más, o nunca hubo una."
         message:
           type: string
-          description: "**Próximamente**, igual que `posAge`. Detalle y nota del evento o de la foto. Sin texto, el campo no se manda."
+          description: "Detalle y nota del evento o de la foto. Sin texto, el campo no se manda."
     AuthResponse:
       type: object
       description: |

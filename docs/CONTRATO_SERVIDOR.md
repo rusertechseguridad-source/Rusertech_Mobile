@@ -129,7 +129,9 @@ Publicado por Matías el 10/12/2026 en `https://gps.rusertech.com:20779/docs/`.
 Lista de posiciones y eventos con el Bearer: `assetID` (entero, el de `/activate`), `datetime`
 (UTC, sin milisegundos), `eventID` (entero), `lat`/`lon` (5 decimales),
 `speed` (km/h, entero), `course` (grados), `bat` y, solo en las fotos, `photo`
-(JPEG en base64; sin foto el campo no va). Responde 200 `{"received": n}`.
+(JPEG en base64; sin foto el campo no va). Responde 200
+`{"accepted": n, "elapsedMs": m}`: `accepted` cuenta solo los registros nuevos
+(28/12/2026; antes era `received`).
 Detalle en `servidor_propio/openapi.yaml`.
 
 Desde el 15/12/2026 todo sale en lote: eventos y posiciones juntos, ordenados
@@ -142,9 +144,9 @@ pedidos de al menos 1 MB (una foto pesa hasta ~700 KB en base64).
 
 Acordado con Matías el 26/12/2026:
 
-- **`posAge`** (entero, 0 a 255) y **`message`** (texto) se suman a `/ingest`.
-  La app ya los guarda; los manda cuando Matías confirme que el método los
-  acepta. Sin texto, `message` no va.
+- **`message`** (texto): lo manda la app desde el 28/12/2026. Sin texto no va.
+- **`posAge`** (entero, 0 a 255): la app ya lo guarda; lo manda cuando Matías
+  confirme que el método lo acepta.
 - **Un registro cada 30 s como mucho**, haya o no GPS.
 - **Sin ninguna posición**, el registro va sin `lat`/`lon`. A confirmar que el
   servidor lo toma (P-88).

@@ -3,6 +3,7 @@ package com.rusertech.mobile.data.remote
 import com.rusertech.mobile.data.local.db.QueueRow
 import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.IngestPoint
+import com.rusertech.mobile.data.remote.api.IngestResponse
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -38,6 +39,20 @@ class IngestMapperTest {
         assertEquals(-65, p.bat)
         // El id de la cola y epoch son internos.
         assertEquals(setOf("assetID", "datetime", "eventID", "lat", "lon", "speed", "course", "bat"), encode(p).keys)
+    }
+
+    @Test
+    fun `message viaja solo si hay texto y posAge todavia no`() {
+        val obj = encode(IngestMapper.record(38L, row(message = "Robo: puerta trasera")))
+        assertEquals("Robo: puerta trasera", obj["message"]!!.jsonPrimitive.content)
+        assertFalse(obj.containsKey("posAge"))
+        assertFalse(encode(IngestMapper.record(38L, row())).containsKey("message"))
+    }
+
+    @Test
+    fun `respuesta del servidor`() {
+        val body = json.decodeFromString(IngestResponse.serializer(), """{"accepted":1,"elapsedMs":35}""")
+        assertEquals(1, body.accepted)
     }
 
     @Test

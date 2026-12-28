@@ -34,13 +34,13 @@ app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
 | `speed` | entero | no | km/h. Vacía en latidos y fotos | `speed` |
 | `course` | entero | no | Rumbo en grados, 0 a 359. Vacío en latidos y fotos | `course` |
 | `bat` | entero | no | Batería en negativo, 0 a -100 | `bat` |
-| `message` | texto | no | Detalle y nota del evento o de la foto | `message` (todavía no viaja) |
+| `message` | texto | no | Detalle y nota del evento o de la foto | `message` |
 | `photo` | BLOB | no | JPEG crudo (hasta ~500 KB), solo en fotos | `photo` (en base64) |
 
 El `assetID` no está en la fila: se agrega al enviar, desde `config`.
 
-`posAge` y `message` se guardan, pero **todavía no viajan**: se activan cuando
-`/ingest` los acepte (`IngestMapper.SEND_POS_AGE_AND_MESSAGE`).
+`posAge` se guarda, pero **todavía no viaja**: se activa cuando `/ingest` lo
+acepte (`IngestMapper.SEND_POS_AGE`).
 
 Nunca pasan más de 30 s sin una fila nueva mientras se hace el seguimiento,
 haya o no GPS. Con el teléfono dormido por Android puede estirarse a 1 minuto

@@ -100,7 +100,7 @@ class IngestSender @Inject constructor(
     @Volatile private var quickBlockedUntil = 0L
     @Volatile private var quickWaitMs = 0L
     /** Sube con cada 200: dice si un envío en curso está avanzando. */
-    @Volatile private var accepted = 0L
+    @Volatile private var okCount = 0L
 
     /** Hasta cuándo no se prueban los registros sin posición (el servidor no los tomó). */
     @Volatile
@@ -203,7 +203,7 @@ class IngestSender @Inject constructor(
         // Con un envío normal en curso se espera a que termine; si avanza, su
         // demora no cuenta como falla.
         val busy = mutex.isLocked
-        val before = accepted
+        val before = okCount
         val finished = withTimeoutOrNull(limitMs) {
             try {
                 sendLight()
@@ -214,7 +214,7 @@ class IngestSender @Inject constructor(
         }
         if (finished == true) {
             quickWaitMs = 0L
-        } else if (accepted == before) {
+        } else if (okCount == before) {
             // El lote no entró en el tiempo: el próximo, chico.
             if (!busy) batchSize = PROBE_BATCH
             quickWaitMs = if (quickWaitMs == 0L) QUICK_WAIT_START_MS else (quickWaitMs * 2).coerceAtMost(QUICK_WAIT_MAX_MS)
@@ -600,12 +600,8 @@ class IngestSender @Inject constructor(
         checkStillOwner(asset)
         val response = api.ingestPoints(rows.map { IngestMapper.record(asset, it) })
         if (response.isSuccessful) {
-            val received = response.body()?.received
-            if (received != null && received < rows.size) {
-                android.util.Log.e(TAG, "/ingest respondió 200 con received=$received de ${rows.size}")
-            }
-            // 200 pero no guardó ninguno: no se da por entregado.
-            if (received == 0) CODE_NONE_TAKEN else HTTP_OK
+            logRepeated(response.body()?.accepted, rows.size)
+            HTTP_OK
         } else {
             response.errorBody()?.close()
             response.code()
@@ -617,6 +613,13 @@ class IngestSender @Inject constructor(
     } catch (e: Exception) {
         android.util.Log.e(TAG, "/ingest: respuesta ilegible", e)
         CODE_UNREADABLE
+    }
+
+    /** Un 200 entrega todo el lote; lo que no suma en `accepted` ya estaba en el servidor. */
+    private fun logRepeated(accepted: Int?, sent: Int) {
+        if (accepted == null || accepted < sent) {
+            android.util.Log.w(TAG, "/ingest respondió 200 con accepted=$accepted de $sent")
+        }
     }
 
     /** 401 y 403 cortan el ciclo (403 = acceso revocado por el operador). */
@@ -646,7 +649,7 @@ class IngestSender @Inject constructor(
         rows.forEach { rejected.remove(it.id) }
         batchSize = MAX_BATCH
         probing = false
-        accepted++
+        okCount++
         markOk()
     }
 
@@ -685,10 +688,9 @@ class IngestSender @Inject constructor(
                     continue
                 }
                 val code = response.code()
-                // `received` es el control de que el servidor tomó el registro.
-                val received = if (response.isSuccessful) response.body()?.received else null
                 response.errorBody()?.close()
-                if (response.isSuccessful && received != null && received >= 1) {
+                if (response.isSuccessful) {
+                    logRepeated(response.body()?.accepted, 1)
                     // Si no se puede marcar (memoria llena), la foto espera
                     // antes de volver a salir: pesa cientos de KB.
                     photoFailed(id)
@@ -700,7 +702,7 @@ class IngestSender @Inject constructor(
                 }
                 photoFailed(id)
                 checkAuth(code)
-                android.util.Log.e(TAG, "/ingest no tomó la foto $id (HTTP $code, received=$received): queda en el teléfono")
+                android.util.Log.e(TAG, "/ingest no tomó la foto $id (HTTP $code): queda en el teléfono")
             }
         } finally {
             sampleData()
@@ -781,8 +783,6 @@ class IngestSender @Inject constructor(
         const val SOS_QUARANTINE_MS = 60_000L
         private const val HTTP_OK = 200
         private const val CODE_UNREADABLE = -1
-        /** 200 con `received: 0`: se trata como un registro rechazado. */
-        private const val CODE_NONE_TAKEN = 422
         /** El rechazo es del registro, no del servidor. */
         private val RECORD_CODES = setOf(400, 422)
         /** El problema puede ser de un registro o del tamaño: vale partir el lote. */

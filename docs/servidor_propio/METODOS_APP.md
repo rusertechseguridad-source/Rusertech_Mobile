@@ -205,9 +205,9 @@ es cambiar ese archivo.
 | `bat` | entero | % en negativo, 0 a -100; no va si no se conoce |
 | `photo` | texto | Solo en fotos (16 a 19): JPEG en base64. Sin foto no se manda |
 | `posAge` | entero | **Próximamente.** Segundos desde la última posición, 0 a 255 (0 = nueva; 255 = 255 s o más, o nunca hubo) |
-| `message` | texto | **Próximamente.** Detalle y nota. Sin texto no se manda |
+| `message` | texto | Detalle y nota del evento o la foto. Sin texto no se manda |
 
-`posAge` y `message` se empiezan a mandar cuando Matías confirme que `/ingest` los acepta.
+`posAge` se empieza a mandar cuando Matías confirme que `/ingest` lo acepta.
 Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS.
 
 Siempre en lote: eventos y posiciones pendientes salen juntos, ordenados por hora
@@ -243,12 +243,13 @@ significado; uno nuevo toma el siguiente libre.
 
 ### Salida
 
-- **200** `{"received": n}`: los registros salen de la cola. El teléfono conserva una copia para el
-  mapa y las métricas hasta cerrar el recorrido o 24 h. En una foto, con `received` ≥ 1 se borra
+- **200** `{"accepted": n, "elapsedMs": m}`: los registros salen de la cola. El teléfono conserva una copia para el
+  mapa y las métricas hasta cerrar el recorrido o 24 h. `accepted` cuenta solo los
+  nuevos: 0 es un repetido que el servidor ya tenía. En una foto se borra
   la imagen (sigue en la lista como "Subida").
 - **400, 413, 422 o 500**: no tomado. El lote se parte a la mitad hasta aislar el registro que
   falla; el resto sale. Los rechazados **se conservan** y se prueban a los 10 minutos, después el
-  doble, hasta 6 h (un SOS, al minuto y hasta 10 min). Un 200 con `received: 0` cuenta como rechazo.
+  doble, hasta 6 h (un SOS, al minuto y hasta 10 min). Un registro inválido no tiene que responder 200: se perdería.
 - Mientras quede algo pendiente, la app mira cada 5 s si hay red y lo manda. Timeout, corte o
   servidor caído: espera 15 s.
 - Una foto que falla (413 por tamaño, 5xx, timeout) espera 1 min, después el doble, hasta 1 h.

@@ -71,6 +71,12 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
   nuevo. Regla en `docs/DECISIONES.md`, a confirmar con Matías en P-89.
   Reporte `2026-12-27_cambio_de_cliente.md`.
 
+- **Prueba en el Redmi (28/12/2026):** activación, registro cada 30 s, SOS,
+  fotos y retomar solo tras una caída, bien. Un 200 de `/ingest` siempre
+  limpia la cola; `accepted: 0` es un repetido. `message` ya viaja. APK
+  instalado `6C1FC238…`. Reporte `2026-12-28_prueba_redmi_ingest.md`, con lo
+  que falta probar (sin red, sin GPS, Doze, batería, reinicio, viaje).
+
 - 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
   código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
   (activación, canje, viaje, puntos, migración 6→7 y cierre). APK de debug

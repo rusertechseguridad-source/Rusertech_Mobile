@@ -185,7 +185,7 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
   por hora. Los SOS salen primero, en su propio lote, para que nada los trabe.
   Cada foto va en su propio pedido y con su propio candado: no frena a lo demás.
 - **Foto en base64 dentro de `/ingest`**, campo `photo`; sin foto el campo no
-  va. Con el 200 y `received` ≥ 1 se borra la imagen; queda "Subida" en la
+  va. Con el 200 se borra la imagen; queda "Subida" en la
   lista hasta cerrar el recorrido.
 - **Dos copias de cada registro** (26/12, Room v8): `events`, la tabla de
   Matías, es la cola y se vacía con cada 200; las tablas internas alimentan el
@@ -198,8 +198,9 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
   dormido puede estirarse; sin wakelock permanente). Fijo, no configurable.
   Para que con señal sea una posición y no un latido, el GPS quieto pasa de 30
   a 25 s en camión.
-- **`posAge`**: segundos desde la última posición, tope 255. Viaja junto con
-  `message` cuando Matías confirme que `/ingest` los acepta.
+- **`message`**: detalle y nota del evento o la foto; viaja desde el 28/12.
+- **`posAge`**: segundos desde la última posición, tope 255. Viaja cuando
+  Matías confirme que `/ingest` lo acepta.
 - **Sin ninguna posición**, el registro sale igual, sin `lat`/`lon`, incluido
   el SOS. Con el seguimiento detenido, además se pide un fix y sale como una
   posición más.
@@ -208,7 +209,9 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
   que no toma se parte hasta aislar el registro que falla y el resto sale; lo
   rechazado nunca se descarta: se prueba a los 10 minutos (un SOS, al minuto)
   y, si el servidor sí toma los demás, después el doble, hasta 6 h (un SOS,
-  hasta 10 min). Un 200 con `received: 0` no se da por entregado.
+  hasta 10 min). **Un 200 siempre entrega y limpia la cola**
+  (28/12), diga lo que diga `accepted`: 0 es un repetido que el servidor ya
+  tiene (medido con una foto). Un registro inválido tiene que dar 400 (P-91).
   Con un 500 o un 413 y sin poder entregar nada, prueba de a un registro cada
   15 s hasta que uno entre.
 - **Seguimiento que sigue si Android cierra la app** (26/12): retoma solo, al

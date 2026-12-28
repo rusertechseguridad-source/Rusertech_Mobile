@@ -36,15 +36,19 @@ data class IngestPoint(
      * ([IngestMapper.PHOTO_IDS]); en el resto no se envía el campo.
      */
     val photo: String? = null,
-    /** Segundos desde la última posición, 0 a 255 (ver [IngestMapper.SEND_POS_AGE_AND_MESSAGE]). */
+    /** Segundos desde la última posición, 0 a 255 (ver [IngestMapper.SEND_POS_AGE]). */
     val posAge: Int? = null,
     /** Nota y detalle del evento; sin texto no se envía el campo. */
     val message: String? = null
 )
 
-/** Respuesta 200 de `/ingest`. */
+/**
+ * Respuesta 200 de `/ingest`: `{"accepted": n, "elapsedMs": m}`. [accepted]
+ * cuenta solo los registros nuevos: uno repetido no suma, porque el servidor
+ * ya lo tiene. Por eso no decide si algo se entregó: lo decide el 200.
+ */
 @Serializable
-data class IngestResponse(val received: Int? = null)
+data class IngestResponse(val accepted: Int? = null)
 
 /**
  * Traduce lo que registra la app al formato de `/ingest`. Todo lo propio de
@@ -99,11 +103,14 @@ object IngestMapper {
     fun photoId(type: String): Int = PHOTO_IDS[type] ?: PHOTO_IDS.getValue(AttachmentType.OTHER.code)
 
     /**
-     * `posAge` y `message` ya se guardan en la cola, pero viajan recién cuando
-     * Matías confirme que `/ingest` los acepta: un campo desconocido podría
-     * hacer rechazar el lote. Ahí se pone en true.
+     * `posAge` ya se guarda en la cola, pero viaja recién cuando Matías
+     * confirme que `/ingest` lo acepta: un campo desconocido podría hacer
+     * rechazar el lote. Ahí se pone en true.
      */
-    const val SEND_POS_AGE_AND_MESSAGE = false
+    const val SEND_POS_AGE = false
+
+    /** `message`: aceptado por `/ingest` desde el 28/12/2026. */
+    const val SEND_MESSAGE = true
 
     /** Tope de `posAge`; también significa "nunca hubo una posición". */
     const val POS_AGE_MAX = 255
@@ -121,8 +128,8 @@ object IngestMapper {
         course = row.course,
         bat = row.bat,
         photo = jpeg?.let { java.util.Base64.getEncoder().encodeToString(it) },
-        posAge = if (SEND_POS_AGE_AND_MESSAGE) row.posAge else null,
-        message = if (SEND_POS_AGE_AND_MESSAGE) row.message else null
+        posAge = if (SEND_POS_AGE) row.posAge else null,
+        message = if (SEND_MESSAGE) row.message else null
     )
 
     /**
