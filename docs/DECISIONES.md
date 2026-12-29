@@ -211,7 +211,7 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
   y, si el servidor sí toma los demás, después el doble, hasta 6 h (un SOS,
   hasta 10 min). **Un 200 siempre entrega y limpia la cola**
   (28/12), diga lo que diga `accepted`: 0 es un repetido que el servidor ya
-  tiene (medido con una foto). Un registro inválido tiene que dar 400 (P-91).
+  tiene (medido con una foto) o, por ahora, otro del mismo segundo (P-91). Un registro inválido tiene que dar 400 (P-91).
   Con un 500 o un 413 y sin poder entregar nada, prueba de a un registro cada
   15 s hasta que uno entre.
 - **Seguimiento que sigue si Android cierra la app** (26/12): retoma solo, al
