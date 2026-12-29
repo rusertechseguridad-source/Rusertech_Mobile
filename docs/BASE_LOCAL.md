@@ -28,7 +28,7 @@ app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
 | `id` | entero | sí, clave | Autoincremental | no se manda |
 | `epoch` | entero | sí | Hora UTC en **segundos** (Unix) | `datetime` (texto ISO) |
 | `eventID` | entero | sí | Tipo de registro (tabla de abajo) | `eventID` |
-| `posAge` | entero | no | Segundos desde la última posición, 0 a 255. 0 = posición nueva; 255 = 255 s o más, o nunca hubo. Vacío solo en filas que venían de la versión 7 | `posAge` (todavía no viaja) |
+| `posAge` | entero | no | Segundos desde la última posición, 0 a 255. 0 = posición nueva; 255 = 255 s o más, o nunca hubo. Vacío solo en filas que venían de la versión 7 | `posAge` |
 | `lat` | real | no | Latitud, 5 decimales. Vacía si no había ninguna posición | `lat` |
 | `lon` | real | no | Longitud, ídem | `lon` |
 | `speed` | entero | no | km/h. Vacía en latidos y fotos | `speed` |
@@ -38,9 +38,6 @@ app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
 | `photo` | BLOB | no | JPEG crudo (hasta ~500 KB), solo en fotos | `photo` (en base64) |
 
 El `assetID` no está en la fila: se agrega al enviar, desde `config`.
-
-`posAge` se guarda, pero **todavía no viaja**: se activa cuando `/ingest` lo
-acepte (`IngestMapper.SEND_POS_AGE`).
 
 Nunca pasan más de 30 s sin una fila nueva mientras se hace el seguimiento,
 haya o no GPS. Con el teléfono dormido por Android puede estirarse a 1 minuto

@@ -145,8 +145,7 @@ pedidos de al menos 1 MB (una foto pesa hasta ~700 KB en base64).
 Acordado con Matías el 26/12/2026:
 
 - **`message`** (texto): lo manda la app desde el 28/12/2026. Sin texto no va.
-- **`posAge`** (entero, 0 a 255): la app ya lo guarda; lo manda cuando Matías
-  confirme que el método lo acepta.
+- **`posAge`** (entero, 0 a 255): lo manda la app desde el 28/12/2026.
 - **Un registro cada 30 s como mucho**, haya o no GPS.
 - **Sin ninguna posición**, el registro va sin `lat`/`lon`. A confirmar que el
   servidor lo toma (P-88).

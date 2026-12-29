@@ -38,14 +38,14 @@ class IngestMapperTest {
         assertEquals(10, p.speed)
         assertEquals(-65, p.bat)
         // El id de la cola y epoch son internos.
-        assertEquals(setOf("assetID", "datetime", "eventID", "lat", "lon", "speed", "course", "bat"), encode(p).keys)
+        assertEquals(0, p.posAge)
+        assertEquals(setOf("assetID", "datetime", "eventID", "lat", "lon", "speed", "course", "bat", "posAge"), encode(p).keys)
     }
 
     @Test
-    fun `message viaja solo si hay texto y posAge todavia no`() {
+    fun `message viaja solo si hay texto`() {
         val obj = encode(IngestMapper.record(38L, row(message = "Robo: puerta trasera")))
         assertEquals("Robo: puerta trasera", obj["message"]!!.jsonPrimitive.content)
-        assertFalse(obj.containsKey("posAge"))
         assertFalse(encode(IngestMapper.record(38L, row())).containsKey("message"))
     }
 

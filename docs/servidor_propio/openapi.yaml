@@ -377,7 +377,7 @@ components:
           type: integer
           minimum: 0
           maximum: 255
-          description: "**Próximamente** (la app lo manda cuando el servidor confirme que lo acepta). Segundos desde la última posición: 0 = posición nueva; 255 = 255 s o más, o nunca hubo una."
+          description: "Segundos desde la última posición: 0 = posición nueva; 255 = 255 s o más, o nunca hubo una."
         message:
           type: string
           description: "Detalle y nota del evento o de la foto. Sin texto, el campo no se manda."

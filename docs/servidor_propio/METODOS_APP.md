@@ -204,10 +204,9 @@ es cambiar ese archivo.
 | `course` | entero | 0 a 359, 0 si el GPS no da rumbo. En un evento, igual que `speed` |
 | `bat` | entero | % en negativo, 0 a -100; no va si no se conoce |
 | `photo` | texto | Solo en fotos (16 a 19): JPEG en base64. Sin foto no se manda |
-| `posAge` | entero | **Próximamente.** Segundos desde la última posición, 0 a 255 (0 = nueva; 255 = 255 s o más, o nunca hubo) |
+| `posAge` | entero | Segundos desde la última posición, 0 a 255 (0 = nueva; 255 = 255 s o más, o nunca hubo) |
 | `message` | texto | Detalle y nota del evento o la foto. Sin texto no se manda |
 
-`posAge` se empieza a mandar cuando Matías confirme que `/ingest` lo acepta.
 Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS.
 
 Siempre en lote: eventos y posiciones pendientes salen juntos, ordenados por hora

@@ -199,8 +199,8 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
   Para que con señal sea una posición y no un latido, el GPS quieto pasa de 30
   a 25 s en camión.
 - **`message`**: detalle y nota del evento o la foto; viaja desde el 28/12.
-- **`posAge`**: segundos desde la última posición, tope 255. Viaja cuando
-  Matías confirme que `/ingest` lo acepta.
+- **`posAge`**: segundos desde la última posición, tope 255. Viaja
+  desde el 28/12.
 - **Sin ninguna posición**, el registro sale igual, sin `lat`/`lon`, incluido
   el SOS. Con el seguimiento detenido, además se pide un fix y sale como una
   posición más.
