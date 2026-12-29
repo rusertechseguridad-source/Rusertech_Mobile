@@ -29,12 +29,15 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rusertech.mobile.BuildConfig
 import com.rusertech.mobile.R
+import com.rusertech.mobile.ui.common.BackgroundNoticeBanner
 import com.rusertech.mobile.ui.common.DriverBadge
 import com.rusertech.mobile.ui.common.GradientButton
 import com.rusertech.mobile.ui.common.RusertechTextField
 import com.rusertech.mobile.ui.common.contactOperator
+import com.rusertech.mobile.ui.common.rememberAutostartAllowed
 import com.rusertech.mobile.ui.theme.*
 import com.rusertech.mobile.ui.tripcode.TripCodeViewModel.Mode
+import com.rusertech.mobile.util.BackgroundNotice
 
 /** Menú: "Generar viaje" o "Seguimiento libre"; los dos piden código. Requiere red. */
 @Composable
@@ -62,6 +65,12 @@ fun TripCodeScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Se pide acá, antes del primer viaje: es cuando se instala el teléfono.
+            val autostart = rememberAutostartAllowed()
+            if (mode == null && autostart == false) {
+                Spacer(Modifier.height(12.dp))
+                BackgroundNoticeBanner(BackgroundNotice.AUTOSTART_OFF, autostart, cut = null, onDismiss = null)
+            }
             Image(
                 painterResource(R.drawable.rusertech_logo),
                 contentDescription = stringResource(R.string.app_name),

@@ -111,25 +111,46 @@ cambio está en `git log`; acá queda solo la regla vigente.
   - al abrir la app (cualquier pantalla), si hay eventos sin enviar se agenda
     el envío urgente en ese mismo proceso;
   - aviso ámbar en la pantalla de seguimiento, en Xiaomi, Samsung, Huawei,
-    Honor, Oppo, Vivo, Realme, OnePlus, Tecno, Infinix e itel, aunque el
-    conductor haya elegido "No volver a mostrar" en la guía inicial:
+    Honor, Oppo, Vivo, Realme, OnePlus, Tecno, Infinix e itel:
     - **"Hay avisos guardados sin enviar…"**: un evento con posición lleva
       más de 1 min sin salir sin red, o más de 3 min con red (servidor
-      caído). Tocarlo abre los ajustes de la app;
+      caído);
     - **"Un aviso salió con demora…"**: un evento anterior al arranque de la
       app, con más de 3 min, salió en los primeros 2 min con la app en
       pantalla (la abrió el conductor, no el sistema). Queda 24 h o hasta
       "Entendido";
-    - Xiaomi pide «Inicio automático» y batería «Sin restricciones»; las
-      demás marcas, solo la batería;
+    - Xiaomi pide el autoencendido y, con ese permiso ya dado, la batería
+      «Sin restricciones»; las demás marcas, solo la batería. Tocar el aviso
+      abre el ajuste que corresponde;
     - no aparece con la clave rechazada (401) o revocada (403): ahí el
       ajuste del teléfono no ayuda;
     - en custodia, un SOS nunca lo dispara (el SOS es silencioso).
-  - Límites aceptados: la app no puede leer si el inicio automático ya está
-    activo, así que el aviso puede pedir un ajuste ya hecho (P-48); "salió con
+  - Límites aceptados: el ajuste de batería no se puede comprobar, así que el
+    aviso puede pedir algo ya hecho (P-48); "salió con
     demora" puede aparecer después de una actualización, un cierre por error
     o con la red volviendo en los primeros 2 min (P-51).
-  - Falta la prueba de campo con el inicio automático apagado y activado.
+- **Reinicio del teléfono (P-93, 29/12/2026):** en Xiaomi, sin el permiso de
+  autoencendido (se llama «Autoencendido en segundo plano» o «Inicio
+  automático» según la versión) el sistema no le avisa a la app que el
+  teléfono arrancó y el seguimiento queda cortado hasta que alguien la abre.
+  Medido en el Redmi: sin el permiso no vuelve; con el permiso, vuelve solo.
+  - El permiso solo lo puede dar una persona. **Es un paso obligatorio al
+    instalar en cada Xiaomi, Redmi o POCO.**
+  - La app lee si está dado (`OemUtil.autostartAllowed`, consulta interna de
+    MIUI) y, mientras esté apagado, lo pide en el menú y en la pantalla de
+    seguimiento. Tocar el aviso abre la lista. Al darlo, el aviso se va solo.
+  - Al abrir la app después de un reinicio que cortó el seguimiento, avisa de
+    qué hora a qué hora. Vale para todas las marcas; queda 24 h o hasta
+    "Entendido".
+  - Con PIN, Android no deja arrancar a la app hasta desbloquear el teléfono,
+    aunque tenga el permiso. Es un límite del sistema; un hueco de 10 min o
+    más se avisa.
+  - Se muestra un solo aviso a la vez: sin enviar, corte por reinicio, salió
+    con demora, teléfono sin desbloquear, permiso apagado.
+- **Posición vieja (P-94, 29/12/2026):** con más de 1 min sin posición nueva el
+  tablero pasa a ámbar («Sin posición hace N min») y la velocidad muestra "–".
+  Con la ubicación apagada, también "–". Es solo pantalla: lo que se envía no
+  cambia.
 
 ### Registro del teléfono y perfiles (1.3.0, 08/12/2026)
 

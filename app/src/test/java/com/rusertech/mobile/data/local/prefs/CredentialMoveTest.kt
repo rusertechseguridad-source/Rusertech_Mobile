@@ -101,8 +101,17 @@ class CredentialMoveTest {
         every { SecureStore.decrypt(any()) } returns SecureStore.Decrypted.Transient
         assertTrue(retrying { prefs.hasAssetId() })
 
+        // El aviso de un reinicio no pasa a otro cliente ni a otro conductor.
+        val cut = com.rusertech.mobile.util.RebootCut(1L, 2L, blocked = false)
+        retrying { prefs.setRebootCut(cut) }
+        assertEquals(cut, prefs.rebootCut.first())
+        retrying { prefs.clearPreviousClient() }
+        assertNull(prefs.rebootCut.first())
+        retrying { prefs.setRebootCut(cut) }
+
         // Baja del teléfono: no queda nada.
         retrying { prefs.clearDevice() }
+        assertNull(prefs.rebootCut.first())
         assertNull(retrying { prefs.activationId() })
         assertNull(retrying { prefs.assetId() })
         assertFalse(retrying { prefs.hasAssetId() })

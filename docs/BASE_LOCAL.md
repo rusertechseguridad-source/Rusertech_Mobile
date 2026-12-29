@@ -208,7 +208,7 @@ No son tablas. Datos sueltos en `files/datastore/rusertech_prefs.preferences_pb`
 | Recorrido en curso | `auth_id`, `auth_plate`, `auth_type` (`trip` o `free`), `auth_profile`, `auth_trip_id`, `is_tracking`, `driver_state`, `pending_auth_close` |
 | Viaje | `trip_id`, `trip_origin`, `trip_destination`, `trip_cargo`, `trip_started_at`, `pending_trip_close` |
 | Configuración operativa | `op_stop_threshold_minutes`, `op_interval_moving_seconds`, `op_interval_idle_seconds`, `op_min_displacement_meters`, `op_max_accuracy_meters`, `op_auto_resume_minutes` |
-| Métricas y avisos | `last_ingest_ok_at`, `data_last_raw`, `data_total`, `data_run_key`, `data_run`, `trail_cleared_at`, `late_delivery_at`, `event_sync_auth_failed`, `oem_setup_dismissed` |
+| Métricas y avisos | `last_ingest_ok_at`, `data_last_raw`, `data_total`, `data_run_key`, `data_run`, `trail_cleared_at`, `late_delivery_at`, `event_sync_auth_failed`, `tracked_boot`, `notified_boot`, `reboot_cut_from`, `reboot_cut_to`, `reboot_cut_blocked` |
 | De versiones anteriores | `plate`, `activation_code`, `avl_user_code`, `api_key`, `activation_request_id`, `activation_id_enc`, `asset_id_enc`, `device_token_enc` (las tres últimas pasaron a `config`) |
 
 La foto del conductor es el archivo `files/driver_photo`.

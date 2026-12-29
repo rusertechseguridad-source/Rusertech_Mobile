@@ -110,6 +110,17 @@ class TrackingViewModel @Inject constructor(
         viewModelScope.launch { prefs.setLateDeliveryAt(null) }
     }
 
+    /** Seguimiento cortado por un reinicio del teléfono. Vigente 24 h o hasta cerrarlo. */
+    val rebootCut = prefs.rebootCut
+        .map { cut -> cut?.takeIf { System.currentTimeMillis() - it.to < LATE_DELIVERY_NOTICE_MS } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun dismissRebootCut() {
+        viewModelScope.launch { prefs.setRebootCut(null) }
+    }
+
+    /** Segundos desde la última posición recibida; null si no hubo. */
+    fun fixAgeSeconds(): Long? = TrackingService.lastFixAgeSeconds()
 
     // Ubicación del sistema activada o no. Se revisa cada 5 s mientras la
     // pantalla está visible: con la ubicación apagada no llega ningún fix y
@@ -222,7 +233,7 @@ class TrackingViewModel @Inject constructor(
 
     private companion object {
         const val TAG = "TrackingViewModel"
-        // P-34: tiempo que el aviso de entrega atrasada queda a la vista.
+        // Tiempo que quedan a la vista los avisos de algo que ya pasó.
         const val LATE_DELIVERY_NOTICE_MS = 24 * 3_600_000L
         // Re-resolver solo si el vehículo se movió más que esto: la dirección
         // no cambia cada 10 m y cada resolución cuesta red o CPU.

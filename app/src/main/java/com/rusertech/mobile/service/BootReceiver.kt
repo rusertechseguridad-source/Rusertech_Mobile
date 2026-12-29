@@ -16,6 +16,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
     @Inject lateinit var userPreferences: UserPreferences
+    @Inject lateinit var rebootWatch: RebootWatch
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
@@ -23,6 +24,7 @@ class BootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                if (intent.action == Intent.ACTION_BOOT_COMPLETED) rebootWatch.onBootNotified()
                 TrackingResume.resume(context.applicationContext, userPreferences)
             } catch (e: Exception) {
                 Log.e("BootReceiver", "Fallo al reanudar", e)

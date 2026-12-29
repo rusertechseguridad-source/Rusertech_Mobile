@@ -48,6 +48,7 @@ class TrackingService : Service() {
     @Inject lateinit var eventRepository: EventRepository
     @Inject lateinit var userPreferences: UserPreferences
     @Inject lateinit var authEventBus: AuthEventBus
+    @Inject lateinit var rebootWatch: RebootWatch
     // Scope de APLICACIÓN, independiente del serviceScope: garantiza que las
     // escrituras críticas sobrevivan a la cancelación del servicio.
     @Inject @com.rusertech.mobile.di.ApplicationScope lateinit var appScope: CoroutineScope
@@ -401,6 +402,8 @@ class TrackingService : Service() {
                             }
                     }
                 }
+                // Antes de marcar el seguimiento en curso: compara con lo anterior.
+                rebootWatch.onTrackingStarting()
                 userPreferences.setTracking(true)
                 _isRunning.value = true
                 // Configuración operativa: del backend (último login) o defaults.

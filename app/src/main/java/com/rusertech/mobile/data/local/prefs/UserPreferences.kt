@@ -54,8 +54,12 @@ class UserPreferences @Inject constructor(
         // FIX-10: estado operativo del conductor (en_route / stopped_*).
         // Sobrevive a reinicios y reboots.
         val DRIVER_STATE = stringPreferencesKey("driver_state")
-        // I7: el conductor pidió no volver a ver el diálogo de configuración OEM.
-        val OEM_SETUP_DISMISSED = booleanPreferencesKey("oem_setup_dismissed")
+        // Reinicio del teléfono con un seguimiento en curso (ver RebootWatch).
+        val TRACKED_BOOT = intPreferencesKey("tracked_boot")
+        val NOTIFIED_BOOT = intPreferencesKey("notified_boot")
+        val REBOOT_CUT_FROM = androidx.datastore.preferences.core.longPreferencesKey("reboot_cut_from")
+        val REBOOT_CUT_TO = androidx.datastore.preferences.core.longPreferencesKey("reboot_cut_to")
+        val REBOOT_CUT_BLOCKED = booleanPreferencesKey("reboot_cut_blocked")
         // P-34: el último envío de eventos fue rechazado por la clave (401 o
         // 403). Persistido: sobrevive a que el sistema cierre la app.
         val EVENT_SYNC_AUTH_FAILED = booleanPreferencesKey("event_sync_auth_failed")
@@ -441,7 +445,8 @@ class UserPreferences @Inject constructor(
                 Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
                 Keys.TRIP_STARTED_AT, Keys.DRIVER_STATE,
                 Keys.ACTIVATION_ID_ENC, Keys.DRIVER_ID, Keys.DRIVER_PROFILE, Keys.DRIVER_PHOTO_AT,
-                Keys.DRIVER_NAME, Keys.DOCUMENT_ID, Keys.ASSET_ID_ENC
+                Keys.DRIVER_NAME, Keys.DOCUMENT_ID, Keys.ASSET_ID_ENC,
+                Keys.REBOOT_CUT_FROM, Keys.REBOOT_CUT_TO, Keys.REBOOT_CUT_BLOCKED
             ).forEach { prefs.remove(it) }
             prefs[Keys.IS_TRACKING] = false
         }
@@ -456,7 +461,8 @@ class UserPreferences @Inject constructor(
             listOf(
                 Keys.OP_STOP_THRESHOLD_MIN, Keys.OP_INTERVAL_MOVING_S, Keys.OP_INTERVAL_IDLE_S,
                 Keys.OP_MIN_DISPLACEMENT_M, Keys.OP_MAX_ACCURACY_M, Keys.OP_AUTO_RESUME_MIN,
-                Keys.LAST_INGEST_OK_AT, Keys.LATE_DELIVERY_AT
+                Keys.LAST_INGEST_OK_AT, Keys.LATE_DELIVERY_AT,
+                Keys.REBOOT_CUT_FROM, Keys.REBOOT_CUT_TO, Keys.REBOOT_CUT_BLOCKED
             ).forEach { prefs.remove(it) }
         }
     }
@@ -649,14 +655,37 @@ class UserPreferences @Inject constructor(
     suspend fun driverStateSnapshot(): String? = driverState.first()
 
     // ------------------------------------------------------------------
-    // I7: diálogo de configuración OEM (Xiaomi/Samsung/etc.)
+    // Reinicio del teléfono con un seguimiento en curso
     // ------------------------------------------------------------------
 
-    val oemSetupDismissed: Flow<Boolean> =
-        context.dataStore.data.map { it[Keys.OEM_SETUP_DISMISSED] ?: false }
+    /** Número de arranque en el que se registró y último del que el sistema avisó. */
+    data class BootMarks(val trackedBoot: Int?, val notifiedBoot: Int?)
 
-    suspend fun setOemSetupDismissed() {
-        context.dataStore.edit { it[Keys.OEM_SETUP_DISMISSED] = true }
+    suspend fun bootMarks(): BootMarks =
+        context.dataStore.data.first().let { BootMarks(it[Keys.TRACKED_BOOT], it[Keys.NOTIFIED_BOOT]) }
+
+    suspend fun setTrackedBoot(boot: Int) {
+        context.dataStore.edit { it[Keys.TRACKED_BOOT] = boot }
+    }
+
+    suspend fun setNotifiedBoot(boot: Int) {
+        context.dataStore.edit { it[Keys.NOTIFIED_BOOT] = boot }
+    }
+
+    val rebootCut: Flow<com.rusertech.mobile.util.RebootCut?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.REBOOT_CUT_TO]?.let { com.rusertech.mobile.util.RebootCut(prefs[Keys.REBOOT_CUT_FROM], it, prefs[Keys.REBOOT_CUT_BLOCKED] ?: true) }
+    }
+
+    /** null borra la marca (el conductor cerró el aviso o ya dio el permiso). */
+    suspend fun setRebootCut(cut: com.rusertech.mobile.util.RebootCut?) {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.REBOOT_CUT_FROM); prefs.remove(Keys.REBOOT_CUT_TO); prefs.remove(Keys.REBOOT_CUT_BLOCKED)
+            if (cut != null) {
+                prefs[Keys.REBOOT_CUT_TO] = cut.to
+                prefs[Keys.REBOOT_CUT_BLOCKED] = cut.blocked
+                cut.from?.let { prefs[Keys.REBOOT_CUT_FROM] = it }
+            }
+        }
     }
 
     val eventSyncAuthFailed: Flow<Boolean> =

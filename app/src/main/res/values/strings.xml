@@ -25,15 +25,22 @@
     <string name="register_disclaimer">Tus datos se guardan localmente en el dispositivo</string>
     <!-- Versión instalada, visible antes del login para soporte y auditoría. -->
     <string name="app_version_label">Versión %1$s (%2$d)</string>
-    <!-- P-34: avisos en teléfonos cuyo fabricante cierra apps en segundo
-         plano. "unsent": hay avisos guardados que no salen (sin red o servidor
-         caído). "late": la app arrancó y encontró un aviso atrasado. Xiaomi
-         (MIUI/HyperOS) tiene "Inicio automático" en los ajustes de la app;
-         las demás marcas, solo la batería. -->
-    <string name="unsent_banner_xiaomi">Hay avisos guardados sin enviar. Para que salgan solos aunque el teléfono cierre la app, tocá acá y activá «Inicio automático» y batería «Sin restricciones».</string>
-    <string name="unsent_banner_generic">Hay avisos guardados sin enviar. Para que salgan solos aunque el teléfono cierre la app, tocá acá y dejá la batería «Sin restricciones».</string>
-    <string name="late_banner_xiaomi">Un aviso salió con demora: el teléfono había cerrado la app. Para que no vuelva a pasar, tocá acá y activá «Inicio automático» y batería «Sin restricciones».</string>
-    <string name="late_banner_generic">Un aviso salió con demora: el teléfono había cerrado la app. Para que no vuelva a pasar, tocá acá y dejá la batería «Sin restricciones».</string>
+    <!-- P-34 y P-93: avisos en teléfonos cuyo fabricante no deja trabajar a la
+         app en segundo plano. Cada aviso es "qué pasó" + "qué hacer". El
+         permiso de Xiaomi cambia de nombre según la versión del teléfono, por
+         eso se explica qué tocar en la pantalla que se abre. -->
+    <string name="notice_unsent">Hay avisos guardados sin enviar. La app sigue intentando, salvo que el teléfono la cierre.</string>
+    <string name="notice_late">Un aviso salió con demora: el teléfono había cerrado la app.</string>
+    <string name="notice_reboot_cut">El teléfono se reinició y el seguimiento estuvo cortado de %1$s a %2$s.</string>
+    <string name="notice_reboot_cut_unknown">El teléfono se reinició y el seguimiento estuvo cortado.</string>
+    <string name="notice_autostart_off">Si el teléfono se reinicia, el seguimiento no vuelve solo.</string>
+    <string name="notice_step_autostart">Para evitarlo, tocá acá, buscá %1$s en la lista y prendé la llave. El permiso se llama «Autoencendido en segundo plano» o «Inicio automático».</string>
+    <string name="notice_step_unlock">Si el teléfono se apaga o se reinicia, desbloquealo y abrí la app para que vuelva el seguimiento.</string>
+    <string name="notice_step_battery">Para evitarlo, tocá acá y dejá la batería «Sin restricciones».</string>
+    <string name="notice_step_battery_left">El autoencendido ya está listo. Tocá acá y revisá que la batería esté «Sin restricciones».</string>
+    <string name="notice_step_start_alone">Para evitarlo, tocá acá y prendé el inicio automático de la app, si aparece. Después dejá la batería «Sin restricciones».</string>
+    <string name="gps_stale_unknown">Posición vieja</string>
+    <string name="gps_stale">Sin posición hace %1$d min</string>
     <string name="late_banner_dismiss">Entendido</string>
     <string name="tracking_start">Iniciar seguimiento</string>
     <string name="tracking_stop">Detener seguimiento</string>

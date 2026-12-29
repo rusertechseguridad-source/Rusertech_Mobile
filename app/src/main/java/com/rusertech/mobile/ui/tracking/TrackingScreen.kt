@@ -38,6 +38,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.rusertech.mobile.R
 import com.rusertech.mobile.domain.model.DriverState
+import com.rusertech.mobile.ui.common.BackgroundNoticeBanner
+import com.rusertech.mobile.util.BackgroundNotice
+import com.rusertech.mobile.util.FixStaleness
 import com.rusertech.mobile.ui.common.SosHoldButton
 import com.rusertech.mobile.ui.common.sosButtonText
 import com.rusertech.mobile.ui.common.sosHintIsWarning
@@ -231,31 +234,16 @@ fun TrackingScreen(
             bgDialogShown = true
         }
     }
-    // Ajustes de la app; si el sistema no los abre (ROM modificada, perfil
-    // administrado), los ajustes generales. Nunca cierra la app.
-    val openAppSettings: () -> Unit = {
-        runCatching {
-            context.startActivity(
-                android.content.Intent(
-                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    android.net.Uri.fromParts("package", context.packageName, null)
-                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.recoverCatching {
-            context.startActivity(
-                android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-    }
+    val openAppSettings: () -> Unit = { com.rusertech.mobile.util.OemUtil.openAppSettings(context) }
     // P-34: en fabricantes que cierran apps en segundo plano (MIUI y otros),
     // un SOS o evento guardado sale recién al abrir la app si el sistema la
-    // cerró y no la deja arrancar sola. Se avisa, aunque el conductor haya
-    // elegido "No volver a mostrar" en la guía inicial, cuando:
+    // cerró y no la deja arrancar sola. Se avisa cuando:
     // - hay un evento con posición sin enviar y no hay red;
     // - o lleva más de UNSENT_STUCK_MS sin salir con red (servidor caído);
     // - o la app arrancó y encontró un evento atrasado (lateDelivery): la
     //   prueba de que el sistema la cerró con algo pendiente.
+    // P-93: además, si el teléfono se reinició y el seguimiento no volvió
+    // solo, y mientras el permiso de autoencendido esté apagado.
     val oldestUnsentAt by viewModel.oldestUnsentAt.collectAsStateWithLifecycle()
     val lateDelivery by viewModel.lateDelivery.collectAsStateWithLifecycle()
     val eventSyncAuthFailed by viewModel.eventSyncAuthFailed.collectAsStateWithLifecycle()
@@ -274,31 +262,29 @@ fun TrackingScreen(
         nowMs - oldest > if (isOnline) com.rusertech.mobile.data.repository.EventRepository.UNSENT_STUCK_MS else UNSENT_OFFLINE_MIN_MS
     } ?: false
     val oemKillsApps = remember { com.rusertech.mobile.util.OemUtil.needsSpecialSetup() }
-    val isXiaomi = remember { com.rusertech.mobile.util.OemUtil.isXiaomi() }
+    val autostart = com.rusertech.mobile.ui.common.rememberAutostartAllowed()
+    val rebootCut by viewModel.rebootCut.collectAsStateWithLifecycle()
+    // Con el permiso dado, el corte ya no se repite: el aviso se cierra solo.
+    LaunchedEffect(autostart, rebootCut) {
+        if (autostart == true && rebootCut?.blocked == true) viewModel.dismissRebootCut()
+    }
     // Con la clave rechazada (401) o revocada (403) los eventos tampoco salen,
     // pero la causa es la clave: el ajuste del teléfono no lo resuelve. Se
     // mira el aviso del servicio (en memoria) y la marca persistida del
     // último envío de eventos.
-    val showAutostartBanner = oemKillsApps && !accessRevoked && !credentialWarning && !eventSyncAuthFailed &&
-        (stuckUnsent || lateDelivery)
-    // Variante "salió con demora": se cierra con "Entendido" sin ir a Ajustes.
-    val showLateVariant = !stuckUnsent && lateDelivery
-    val autostartBannerText = stringResource(
-        when {
-            stuckUnsent && isXiaomi -> R.string.unsent_banner_xiaomi
-            stuckUnsent -> R.string.unsent_banner_generic
-            isXiaomi -> R.string.late_banner_xiaomi
-            else -> R.string.late_banner_generic
-        }
+    val backgroundNotice = BackgroundNotice.choose(
+        oemKillsApps = oemKillsApps, revoked = accessRevoked,
+        credentialProblem = credentialWarning || eventSyncAuthFailed,
+        stuckUnsent = stuckUnsent, rebootCut = rebootCut, lateDelivery = lateDelivery, autostart = autostart
     )
     // El aviso aparece arriba de la columna con scroll: si el conductor quedó
     // mirando la parte de abajo, se lleva la vista al aviso. Solo la primera
     // vez por entrada a la pantalla: con la red que va y viene, el contenido
-    // no salta bajo el dedo.
+    // no salta bajo el dedo. El permiso apagado no la gasta: está siempre.
     val contentScroll = rememberScrollState()
     var autostartScrollDone by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(showAutostartBanner) {
-        if (showAutostartBanner && !autostartScrollDone) {
+    LaunchedEffect(backgroundNotice) {
+        if (backgroundNotice != null && backgroundNotice != BackgroundNotice.AUTOSTART_OFF && !autostartScrollDone) {
             autostartScrollDone = true
             contentScroll.animateScrollTo(0)
         }
@@ -703,34 +689,17 @@ fun TrackingScreen(
                     )
                 }
             }
-            // P-34: eventos sin enviar en un teléfono que cierra apps. Tap →
-            // ajustes de la app (en MIUI ahí están "Inicio automático" y
-            // "Ahorro de batería"); el aviso de entrega atrasada se cierra.
-            if (showAutostartBanner) {
-                Surface(
-                    onClick = {
-                        viewModel.dismissLateDelivery()
-                        openAppSettings()
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = WarningAmber.copy(alpha = 0.15f)
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            autostartBannerText,
-                            color = WarningAmber, fontSize = 13.sp, fontWeight = FontWeight.W600
-                        )
-                        if (showLateVariant) {
-                            TextButton(
-                                onClick = { viewModel.dismissLateDelivery() },
-                                modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
-                            ) {
-                                Text(stringResource(R.string.late_banner_dismiss), color = TextPrimary, fontSize = 14.sp)
-                            }
-                        }
+            // P-34 y P-93: el teléfono no deja trabajar a la app en segundo
+            // plano. Tap → el ajuste que lo resuelve.
+            backgroundNotice?.let { notice ->
+                BackgroundNoticeBanner(
+                    notice, autostart, rebootCut,
+                    onDismiss = when (notice) {
+                        BackgroundNotice.REBOOT_CUT, BackgroundNotice.REBOOT_LOCKED -> viewModel::dismissRebootCut
+                        BackgroundNotice.LATE -> viewModel::dismissLateDelivery
+                        else -> null
                     }
-                }
+                )
             }
             // C1: advertencia SIEMPRE visible mientras falte "Permitir todo el
             // tiempo". Tap → Settings de la app.
@@ -847,12 +816,17 @@ fun TrackingScreen(
             }
 
             // Velocímetro
+            // P-94: sin posición nueva, el tablero no puede parecer al día.
+            val fixAgeS = remember(nowMs, lastLocation) { viewModel.fixAgeSeconds() }
+            val staleFixMin = if (isTracking) FixStaleness.staleMinutes(lastLocation != null, fixAgeS) else null
+            val speedUnknown = staleFixMin != null || (isTracking && !locationEnabled)
             Box(modifier = Modifier.size(140.dp).border(3.dp,
                 if (isTracking) techGlowGradient() else Brush.linearGradient(listOf(SurfaceBorder, SurfaceBorder)), CircleShape),
                 contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Con la posición vieja la velocidad no se sabe.
                     val kmh = lastLocation?.let { (it.speed * 3.6f).toInt() } ?: 0
-                    Text("$kmh", fontSize = 40.sp, fontWeight = FontWeight.W500, color = TextPrimary)
+                    Text(if (speedUnknown) "–" else "$kmh", fontSize = 40.sp, fontWeight = FontWeight.W500, color = TextPrimary)
                     Text("km/h", fontSize = 13.sp, color = TextSecondary)
                 }
             }
@@ -861,7 +835,10 @@ fun TrackingScreen(
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 shape = RoundedCornerShape(14.dp), border = BorderStroke(0.5.dp, SurfaceBorder)) {
                 Column(Modifier.padding(14.dp)) {
-                    StatusRow("GPS", lastLocation != null && locationEnabled, "Precisión ${lastLocation?.accuracy?.toInt() ?: 0}m", if (locationEnabled) "Buscando señal" else stringResource(R.string.location_off_short))
+                    StatusRow("GPS", lastLocation != null && locationEnabled, "Precisión ${lastLocation?.accuracy?.toInt() ?: 0}m", if (locationEnabled) "Buscando señal" else stringResource(R.string.location_off_short),
+                        warnText = staleFixMin?.let {
+                            if (it > 0) stringResource(R.string.gps_stale, it) else stringResource(R.string.gps_stale_unknown)
+                        })
                     StatusRow("Red", isOnline, "Conectado", "Sin conexión")
                     StatusRow("Tracking", isTracking, "Activo", "Detenido")
                     StatusRow("Batería", battery > 20, "$battery%", "$battery% (baja)")
@@ -1073,13 +1050,15 @@ private fun driverStateHint(state: DriverState): String = when (state) {
     }
 }
 
-@Composable private fun StatusRow(label: String, ok: Boolean, okText: String, badText: String) {
+/** [warnText]: estado intermedio, en ámbar; tiene prioridad sobre [okText]. */
+@Composable private fun StatusRow(label: String, ok: Boolean, okText: String, badText: String, warnText: String? = null) {
+    val color = when { !ok -> SOSRed; warnText != null -> WarningAmber; else -> SuccessGreen }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(label, fontSize = 13.sp, color = TextSecondary)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(7.dp).background(if (ok) SuccessGreen else SOSRed, CircleShape))
+            Box(Modifier.size(7.dp).background(color, CircleShape))
             Spacer(Modifier.width(6.dp))
-            Text(if (ok) okText else badText, fontSize = 13.sp, color = if (ok) SuccessGreen else SOSRed)
+            Text(if (ok) warnText ?: okText else badText, fontSize = 13.sp, color = color)
         }
     }
 }
