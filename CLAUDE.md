@@ -76,6 +76,8 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
   limpia la cola; `accepted: 0` es un repetido. `message` y `posAge` ya viajan. APK
   instalado `292B2690…`. Reporte `2026-12-28_prueba_redmi_ingest.md`, con lo
   que falta probar (sin red, sin GPS, Doze, batería, reinicio, viaje).
+  Recorrido real el 29/12: 14 km, 370 puntos y 11 eventos sin huecos ni
+  repetidos; falta cotejar los 381 registros con el servidor.
 
 - 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
   código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
