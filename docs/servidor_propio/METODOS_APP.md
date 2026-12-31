@@ -1,6 +1,6 @@
-# Rusertech Mobile 1.3.0 — métodos del servidor propio
+# Rusertech Mobile 1.3.1 — métodos del servidor propio
 
-Escrito a partir de `openapi.yaml` de esta carpeta (versión 1.3.0). Si hay diferencias, manda
+Escrito a partir de `openapi.yaml` de esta carpeta (versión 1.3.1). Si hay diferencias, manda
 `openapi.yaml`.
 
 Servidor: `https://gps.rusertech.com:20779/` (código y base a cargo de Matías). Solo figuran
@@ -13,9 +13,9 @@ Todas las llamadas mandan `X-App-Version` (versión de la app).
 | 2 | `ActivationApi.auth` | POST | `/auth` |
 | 3 | `TrackingApi.ingestPoints` | POST | `/ingest` |
 
-**Métodos que faltan en este servidor.** La app ya los llama con rutas cortas propuestas al
-servidor (`code`, `code/active`, `code/{id}/close`, `trip`, `trip/active`,
-`trip/{id}/end`); hoy responden 404 (`GET /code/active` verificado el 08/12/2026).
+**Métodos que faltan en este servidor.** Los viajes: `GET /trip` (lista), `POST /trip`
+(iniciar), `GET /trip/active` y `POST /trip/{authorizationID}/close`. La app 1.3.1 ya los llama; formato
+propuesto en `docs/CONTRATO_SERVIDOR.md`. Reemplazan a `/code` (31/12/2026).
 Posiciones, eventos, SOS y fotos van todos por `/ingest`: no hacen falta métodos aparte.
 Tabla completa en la descripción de `openapi.yaml`; pendiente en P-84 de `docs/PENDIENTES.md`.
 Todas las rutas de la app están en `data/remote/api/Routes.kt`.
@@ -184,10 +184,11 @@ es cambiar ese archivo.
   {
     "assetID": 38,
     "datetime": "2026-12-09T23:48:55Z",
-    "eventID": 0,
+    "posAge": 0,
+    "eventID": 1,
     "lat": -37.47555,
     "lon": -69.35324,
-    "speed": 0,
+    "speed": 10,
     "course": 123,
     "bat": -65
   }
@@ -197,17 +198,18 @@ es cambiar ese archivo.
 | Campo | Tipo | De dónde sale |
 |---|---|---|
 | `assetID` | entero | `assetID` del 201 de `/activate` (no cambia nunca) |
-| `datetime` | texto | UTC, sin milisegundos. Hora del fix GPS; en un evento o foto, cuándo ocurrió; en un latido, cuándo se emitió |
+| `datetime` | texto | UTC, sin milisegundos. Cuándo se generó el registro; en un evento o foto, cuándo ocurrió. La hora de la posición es `datetime − posAge` |
+| `posAge` | entero | Segundos desde la última posición, 0 a 255 (0 = nueva; 255 = 255 s o más, o nunca hubo) |
 | `eventID` | entero | Tabla abajo |
 | `lat`, `lon` | número | 5 decimales. No van si el teléfono nunca tuvo una posición (a confirmar con el servidor, P-88) |
-| `speed` | entero | km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va |
-| `course` | entero | 0 a 359, 0 si el GPS no da rumbo. En un evento, igual que `speed` |
+| `speed` | entero | km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va. Tampoco sin una posición nueva o si el GPS no la midió |
+| `course` | entero | 0 a 359, 0 si el GPS no da rumbo. **No va si `speed` es 0** o no va |
 | `bat` | entero | % en negativo, 0 a -100; no va si no se conoce |
-| `photo` | texto | Solo en fotos (16 a 19): JPEG en base64. Sin foto no se manda |
-| `posAge` | entero | Segundos desde la última posición, 0 a 255 (0 = nueva; 255 = 255 s o más, o nunca hubo) |
+| `photo` | texto | Solo en fotos (116 a 119): JPEG en base64. Sin foto no se manda |
 | `message` | texto | Detalle y nota del evento o la foto. Sin texto no se manda |
 
-Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS.
+Con el seguimiento activo hay un registro cada 30 s, haya o no GPS; un evento reinicia la cuenta. Los envíos salen cada
+5 s como mucho y por una misma conexión; el SOS no espera.
 
 Siempre en lote: eventos y posiciones pendientes salen juntos, ordenados por hora
 (hasta 500 por pedido; 25 en el primero después de una falla). Cada foto sale después en su propia
@@ -219,37 +221,41 @@ borrar lo confirmado; no se envía.
 
 | `eventID` | Qué es | Evento de la app |
 |---|---|---|
-| 0 | Posición GPS nueva | (punto de seguimiento) |
-| 1 | Pedido de ayuda (SOS) | `MOB_SOS` |
-| 2 | Solicitud de contacto con el operador | `MOB_COMM` |
-| 3 | Checkpoint | `MOB_CHKPT` |
-| 4 | Incidente | `MOB_INCIDENT` |
-| 5 | Parada no declarada | `MOB_STOP` |
-| 6 | Parada autorizada | `MOB_STOP_AUTH` |
-| 7 | Parada sanitaria | `MOB_STOP_SANIT` |
-| 8 | Destino intermedio | `MOB_WAYPOINT` |
-| 9 | Reanudación del viaje | `MOB_RESUME` |
-| 10 | Batería baja | `MOB_LOWBAT` |
-| 11 | Latido: sigo activo sin GPS nuevo; última posición conocida, hora en que se emitió | (heartbeat) |
-| 16 | Foto: inicio de carga (`photo` en base64) | foto `CARGO_START` |
-| 17 | Foto: entrega de carga | foto `CARGO_END` |
-| 18 | Foto: incidente | foto `INCIDENT` |
-| 19 | Foto: otra | foto `OTHER` |
+| 1 | Posición | (registro cada 30 s) |
+| 2 | Pánico (SOS) | `MOB_SOS` |
+| 3 a 28 | Resto de la tabla CERSAT (puertas, motor, enganche, etc.): definidos en la app, todavía no los manda | — |
+| 102 | Solicitud de contacto con el operador | `MOB_COMM` |
+| 103 | Checkpoint | `MOB_CHKPT` |
+| 104 | Incidente | `MOB_INCIDENT` |
+| 105 | Parada no declarada | `MOB_STOP` |
+| 106 | Parada autorizada | `MOB_STOP_AUTH` |
+| 107 | Parada sanitaria | `MOB_STOP_SANIT` |
+| 108 | Destino intermedio | `MOB_WAYPOINT` |
+| 109 | Reanudación del viaje | `MOB_RESUME` |
+| 110 | Batería baja del teléfono | `MOB_LOWBAT` |
+| 116 | Foto: inicio de carga (`photo` en base64) | foto `CARGO_START` |
+| 117 | Foto: entrega de carga | foto `CARGO_END` |
+| 118 | Foto: incidente | foto `INCIDENT` |
+| 119 | Foto: otra | foto `OTHER` |
 
-Reservados para custodia (todavía no los manda la app): 12 coacción, 13 sin
-respuesta, 14 check-in, 15 silencio. Un número asignado no cambia nunca de
-significado; uno nuevo toma el siguiente libre.
+Del 1 al 28 es la tabla del protocolo CERSAT que pasó Matías el 31/12/2026. Lo
+que CERSAT no contempla va desde el 100: el número anterior más 100. Reservados
+para custodia: 112 coacción, 113 sin respuesta, 114 check-in, 115 silencio. El
+latido (11) no existe más: un registro sin GPS nuevo es una posición (1) con su
+`posAge` real. Lo cargado en el servidor hasta el 31/12 tiene los números
+anteriores. En el código: `util/Evento.kt`.
 
 ### Salida
 
 - **200** `{"accepted": n, "elapsedMs": m}`: los registros salen de la cola. El teléfono conserva una copia para el
   mapa y las métricas hasta cerrar el recorrido o 24 h. `accepted` cuenta solo los
-  nuevos: 0 es un repetido que el servidor ya tenía. En una foto se borra
+  nuevos: 0 es un repetido que el servidor ya tenía (mismo `assetID`, `datetime` y `eventID`)
+  o un registro mal formado, que se pierde. En una foto se borra
   la imagen (sigue en la lista como "Subida").
-- **400, 413, 422 o 500**: no tomado. El lote se parte a la mitad hasta aislar el registro que
+- **400, 413, 422 o 500**: no tomado (un registro mal formado no da 400: da 200 sin sumar en `accepted`, y se borra). El lote se parte a la mitad hasta aislar el registro que
   falla; el resto sale. Los rechazados **se conservan** y se prueban a los 10 minutos, después el
-  doble, hasta 6 h (un SOS, al minuto y hasta 10 min). Un registro inválido no tiene que responder 200: se perdería.
-- Mientras quede algo pendiente, la app mira cada 5 s si hay red y lo manda. Timeout, corte o
+  doble, hasta 6 h (un SOS, al minuto y hasta 10 min).
+- Mientras quede algo pendiente, la app lo manda cada 5 s, si hay red. Timeout, corte o
   servidor caído: espera 15 s.
 - Una foto que falla (413 por tamaño, 5xx, timeout) espera 1 min, después el doble, hasta 1 h.
 - **401**: la app pide un token nuevo.

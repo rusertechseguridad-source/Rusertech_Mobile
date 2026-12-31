@@ -102,12 +102,13 @@ interface EventDao {
 }
 
 /**
- * Hay una posición real posterior al evento `e`; si el evento ya salió, una
+ * Hay una posición real para el servidor posterior al evento `e` (los puntos
+ * que quedan solo en el teléfono no cuentan); si el evento ya salió, una
  * que también salió. Un minuto de margen: la hora del GPS y la del teléfono
  * difieren.
  */
 private const val LOCATED_AFTER =
-    "EXISTS (SELECT 1 FROM pending_locations l WHERE l.isHeartbeat = 0 " +
+    "EXISTS (SELECT 1 FROM pending_locations l WHERE l.isHeartbeat = 0 AND l.queueId IS NOT NULL " +
         "AND l.timestamp >= e.timestamp - 60000 AND (e.isSynced = 0 OR l.isSynced = 1))"
 
 private const val SOS_WITHOUT_POSITION =

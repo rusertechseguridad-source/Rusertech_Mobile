@@ -301,7 +301,7 @@ fun MapScreen(onBack: () -> Unit, viewModel: MapViewModel = hiltViewModel()) {
                                 m.position = tp.point
                                 m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                                 m.icon = dotIcon
-                                m.title = if (tp.isHeartbeat) "Señal de presencia" else "Posición reportada"
+                                m.title = if (tp.isHeartbeat) "Señal de presencia" else "Posición GPS"
                                 m.snippet = formatEventTime(tp.timestamp)
                                 m.subDescription = listOfNotNull(
                                     tp.speedKmh?.let { "${it.toInt()} km/h" },

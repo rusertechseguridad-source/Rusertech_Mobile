@@ -5,12 +5,14 @@ import com.rusertech.mobile.data.local.db.AttachmentDao
 import com.rusertech.mobile.data.local.db.EventDao
 import com.rusertech.mobile.data.local.db.LocationDao
 import com.rusertech.mobile.data.local.prefs.ActiveTrip
+import com.rusertech.mobile.data.local.prefs.LOCAL_TEST_AUTH_PREFIX
 import com.rusertech.mobile.data.local.prefs.LocalAuthorization
 import com.rusertech.mobile.data.local.prefs.UserPreferences
 import com.rusertech.mobile.data.remote.api.ActivateRequest
 import com.rusertech.mobile.data.remote.api.ActivationApi
 import com.rusertech.mobile.data.remote.api.AuthRequest
 import com.rusertech.mobile.data.remote.api.HttpContract
+import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.ServerSession
 import com.rusertech.mobile.util.DriverPhoto
 import kotlinx.coroutines.sync.withLock
@@ -18,22 +20,23 @@ import com.rusertech.mobile.data.remote.api.ApiErrorBody
 import com.rusertech.mobile.data.remote.api.CloseAuthorizationRequest
 import com.rusertech.mobile.data.remote.api.TripAuthorization
 import com.rusertech.mobile.data.remote.api.TripAuthorizationApi
-import com.rusertech.mobile.data.remote.api.TripAuthorizationRequest
+import com.rusertech.mobile.data.remote.api.PendingTrip
+import com.rusertech.mobile.data.remote.api.StartTripRequest
 import com.rusertech.mobile.domain.model.DriverState
 import com.rusertech.mobile.util.NetworkUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.io.IOException
-import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * 1.3.0: registro del teléfono en el servidor propio (/activate y /auth,
- * docs/CONTRATO_SERVIDOR.md) y autorización por viaje (métodos 14 a 16,
- * docs/METODOS_APP.md).
+ * docs/CONTRATO_SERVIDOR.md) y los viajes que le asigna el servidor.
  *
  * Reglas:
  *  - R1: cada fila de Room guarda la patente y la autorización con que se
@@ -63,13 +66,15 @@ class DeviceRepository @Inject constructor(
     private companion object {
         const val TAG = "DeviceRepository"
         const val MSG_OFFLINE = "Sin conexión, probá de nuevo"
+        const val MSG_NOT_RECOGNIZED = "El servidor no reconoce este teléfono. Avisá al operador."
         const val MSG_RATE = "Demasiados intentos, esperá unos minutos"
         const val MSG_ACTIVATE_FAILED = "No se pudo activar. Intentá de nuevo en un momento."
         const val MSG_NO_ASSET = "La activación quedó incompleta: así no se envía nada, tampoco un SOS. " +
             "Pedile un código nuevo al operador."
         const val AUTH_REUSE_MS = 60_000L
-        /** Autorización local del modo de prueba (solo APK debug). */
-        const val LOCAL_TEST_AUTH_PREFIX = "local-test-"
+        const val MSG_START_FAILED = "No se pudo iniciar el viaje. Intentá de nuevo."
+        /** Tope para preguntar por un inicio sin respuesta: el conductor está esperando. */
+        const val RECOVER_START_MS = 10_000L
         /** Un SOS sin enviar de los últimos 30 min posterga el borrado del registro. */
         const val BUSY_SOS_WINDOW_MS = 30 * 60_000L
     }
@@ -355,123 +360,189 @@ class DeviceRepository @Inject constructor(
     }
 
     // ------------------------------------------------------------------
-    // Código de viaje
+    // Viajes
     // ------------------------------------------------------------------
 
-    sealed interface RedeemResult {
-        data class Started(val needsTripCreation: Boolean) : RedeemResult
-        data class Failed(val message: String) : RedeemResult
-        /** 403: el teléfono fue dado de baja; vuelve a la activación. */
-        data object Revoked : RedeemResult
+    sealed interface TripsResult {
+        data class Loaded(val trips: List<PendingTrip>) : TripsResult
+        data object Offline : TripsResult
+        /** El servidor respondió, pero no con la lista. */
+        data object Unavailable : TripsResult
+        /** No reconoce al teléfono; /auth decide si está dado de baja. */
+        data object NotRecognized : TripsResult
     }
 
-    /** Método 14. Antes manda el cierre pendiente: sin confirmarlo no se canjea. */
-    suspend fun redeemTripCode(rawCode: String): RedeemResult {
-        val code = rawCode.uppercase().filter { it.isLetterOrDigit() }
-        if (code.length != 8) return RedeemResult.Failed("El código tiene 8 caracteres")
-        if (!networkUtil.isOnline()) return RedeemResult.Failed(MSG_OFFLINE)
-        if (!retryPendingAuthClose()) {
-            return when (lastCloseCode) {
-                403 -> { prefs.clearDevice(); RedeemResult.Revoked }
-                401 -> RedeemResult.Failed("El servidor no reconoce este teléfono. Avisá al operador.")
-                0 -> RedeemResult.Failed(MSG_OFFLINE)
-                else -> RedeemResult.Failed("No se pudo cerrar el viaje anterior. Reintentá en un momento.")
-            }
-        }
-
+    /**
+     * Viajes asignados a este teléfono. Un rechazo no borra la activación (el
+     * código es de un solo uso): eso lo decide solo /auth.
+     */
+    suspend fun pendingTrips(): TripsResult {
+        if (!networkUtil.isOnline()) return TripsResult.Offline
         return try {
-            val res = tripAuthApi.redeem(TripAuthorizationRequest(code))
-            val body = res.body()
-            when {
-                res.isSuccessful && body != null -> RedeemResult.Started(adopt(body))
-                res.code() == 409 -> {
-                    val err = parseError(res.errorBody()?.string())
-                    val open = err?.authorization
-                    if (err?.reason == "open_authorization" && open != null) {
-                        RedeemResult.Started(adopt(open))
-                    } else {
-                        RedeemResult.Failed(err?.message ?: "Ese código ya se usó")
-                    }
-                }
-                res.code() == 404 -> {
-                    if (HttpContract.isContract404(404, res.errorBody()?.string())) {
-                        RedeemResult.Failed("Código inválido o vencido")
-                    } else if (com.rusertech.mobile.BuildConfig.DEBUG) {
-                        // Solo APK de prueba: el servidor todavía no tiene el
-                        // canje de códigos. Arranca un seguimiento libre local
-                        // para probar la ingesta. La release nunca entra acá.
-                        Log.w(TAG, "DEBUG: servidor sin canje de códigos, seguimiento libre de prueba")
-                        prefs.setAuthorization(
-                            LocalAuthorization(
-                                id = LOCAL_TEST_AUTH_PREFIX + java.util.UUID.randomUUID(),
-                                plate = "",
-                                operationType = "free",
-                                profile = prefs.driverProfile.first(),
-                                tripId = null
-                            )
-                        )
-                        prefs.clearActiveTrip()
-                        prefs.setDriverState(null)
-                        RedeemResult.Started(needsTripCreation = false)
-                    } else {
-                        // Ruta inexistente: el servidor todavía no tiene el método.
-                        RedeemResult.Failed("El servidor todavía no habilita los viajes. Avisá al operador.")
-                    }
-                }
-                res.code() == 423 -> RedeemResult.Failed(
-                    errorMessage(res.errorBody()?.string()) ?: "El operador bloqueó este vehículo"
-                )
-                res.code() == 429 -> { res.errorBody()?.close(); RedeemResult.Failed(MSG_RATE) }
-                res.code() == 403 -> {
-                    // Teléfono dado de baja o conductor inactivo: se vuelve a la
-                    // activación. La cola y el cierre pendiente se conservan.
-                    res.errorBody()?.close()
-                    prefs.clearDevice()
-                    RedeemResult.Revoked
-                }
-                res.code() == 401 -> {
-                    res.errorBody()?.close()
-                    RedeemResult.Failed("El servidor no reconoce este teléfono. Avisá al operador.")
-                }
-                else -> { res.errorBody()?.close(); RedeemResult.Failed("Error del servidor, intentá de nuevo") }
+            val token = withContext(kotlinx.coroutines.Dispatchers.IO) { prefs.bearerToken() }
+            var res = tripAuthApi.trips()
+            // Un token vencido no es un teléfono dado de baja: se renueva y se
+            // vuelve a preguntar antes de decirle al conductor que hay un problema.
+            if (res.code() == 401 && authenticate(token) == AuthOutcome.OK) {
+                res.errorBody()?.close()
+                res = tripAuthApi.trips()
             }
+            if (!res.isSuccessful) {
+                res.errorBody()?.close()
+                Log.w(TAG, "GET /trip respondió ${res.code()}")
+                return if (res.code() == 401 || res.code() == 403) TripsResult.NotRecognized else TripsResult.Unavailable
+            }
+            val trips = PendingTrip.parseList(json, res.body()?.use { it.string() }.orEmpty())
+            if (trips == null) return TripsResult.Unavailable
+            serverHasTrips = true
+            TripsResult.Loaded(trips)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
-            RedeemResult.Failed(MSG_OFFLINE)
+            TripsResult.Offline
         } catch (e: Exception) {
-            Log.w(TAG, "Canje falló: ${e.javaClass.simpleName}")
-            RedeemResult.Failed("Error inesperado, intentá de nuevo")
+            Log.w(TAG, "No se pudo leer la lista de viajes: ${e.javaClass.simpleName}")
+            TripsResult.Unavailable
+        }
+    }
+
+    sealed interface StartResult {
+        data object Started : StartResult
+        /** Ya había otro abierto en este teléfono: se sigue con ese. */
+        data class OtherOpen(val tripId: String) : StartResult
+        data class Failed(val message: String) : StartResult
+    }
+
+    /**
+     * Inicia un viaje autorizado. Antes manda el cierre pendiente: sin
+     * confirmarlo no se abre otro.
+     */
+    suspend fun startTrip(trip: PendingTrip): StartResult {
+        if (!networkUtil.isOnline()) return StartResult.Failed(MSG_OFFLINE)
+        if (!retryPendingAuthClose()) {
+            return StartResult.Failed(
+                when (lastCloseCode) {
+                    401, 403 -> MSG_NOT_RECOGNIZED
+                    0 -> MSG_OFFLINE
+                    else -> "No se pudo cerrar el viaje anterior. Reintentá en un momento."
+                }
+            )
+        }
+        return try {
+            val res = tripAuthApi.start(StartTripRequest(trip.id))
+            if (res.isSuccessful) {
+                val opened = TripAuthorization.parse(json, res.body()?.use { it.string() })
+                    ?: return recoverStart(trip, StartResult.Failed(MSG_START_FAILED))
+                adopt(opened, trip)
+                return StartResult.Started
+            }
+            val error = parseError(res.errorBody()?.string())
+            // Ya hay uno abierto en este teléfono: se sigue con ese.
+            val open = error?.authorization?.takeIf { res.code() == 409 && error.reason == "open_authorization" }
+                ?.let { TripAuthorization.parse(json, it) }
+            if (open != null) {
+                adopt(open, trip.takeIf { it.id == open.tripID })
+                return startedOrOther(open.tripID, trip)
+            }
+            Log.w(TAG, "POST /trip respondió ${res.code()}")
+            val failed = StartResult.Failed(
+                when (res.code()) {
+                    401, 403 -> MSG_NOT_RECOGNIZED
+                    429 -> MSG_RATE
+                    404, 409, 423 -> error?.message?.takeIf(::isForDriver)
+                        ?: "Este viaje ya no está disponible. Actualizá la lista o avisá al operador."
+                    else -> MSG_START_FAILED
+                }
+            )
+            // "Ya está abierto" puede ser por este mismo teléfono: un inicio
+            // anterior cuya respuesta se perdió.
+            if (res.code() == 409) recoverStart(trip, failed) else failed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            recoverStart(trip, StartResult.Failed(MSG_OFFLINE))
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo iniciar el viaje: ${e.javaClass.simpleName}")
+            StartResult.Failed(MSG_START_FAILED)
         }
     }
 
     /**
-     * Guarda la autorización y deja listo el modo. Devuelve true si es un
-     * viaje que todavía no tiene viaje en la base (falta crearlo, método 4).
+     * El inicio no se pudo confirmar, pero el servidor pudo haberlo abierto: se
+     * le pregunta. Si no hay ninguno abierto, vale [failed].
      */
-    private suspend fun adopt(auth: TripAuthorization): Boolean {
+    private suspend fun recoverStart(trip: PendingTrip, failed: StartResult): StartResult {
+        withTimeoutOrNull(RECOVER_START_MS) { reconcileOnStart(listOf(trip)) }
+        val open = prefs.authorizationSnapshot() ?: return failed
+        return startedOrOther(open.tripId, trip)
+    }
+
+    private fun startedOrOther(openTripId: String?, asked: PendingTrip): StartResult =
+        if (openTripId == null || openTripId == asked.id) StartResult.Started else StartResult.OtherOpen(openTripId)
+
+    /** Un mensaje del servidor se muestra solo si parece escrito para el conductor. */
+    private fun isForDriver(message: String): Boolean =
+        message.isNotBlank() && message.length <= 160 && '\n' !in message
+
+    /**
+     * Solo APK de prueba: seguimiento libre local, para probar la ingesta sin
+     * depender de que el servidor tenga los viajes. La release no lo ofrece.
+     */
+    suspend fun startLocalTest() {
+        if (!com.rusertech.mobile.BuildConfig.DEBUG) return
+        prefs.clearActiveTrip()
+        prefs.setDriverState(null)
+        prefs.setAuthorization(
+            LocalAuthorization(
+                id = LOCAL_TEST_AUTH_PREFIX + java.util.UUID.randomUUID(),
+                plate = "",
+                operationType = "free",
+                profile = prefs.driverProfile.first(),
+                tripId = null
+            )
+        )
+    }
+
+    /** Hay un viaje o seguimiento abierto; deja completo el viaje guardado. */
+    suspend fun hasOpenTrip(): Boolean {
+        val auth = prefs.authorizationSnapshot() ?: return false
+        if (!auth.isFree && prefs.activeTrip.first() == null) openTrip(auth.tripId ?: auth.id, null)
+        return true
+    }
+
+    private suspend fun openTrip(tripId: String, trip: PendingTrip?) {
+        prefs.setActiveTrip(
+            ActiveTrip(tripId, trip?.origin.orEmpty(), trip?.destination.orEmpty(), "", System.currentTimeMillis())
+        )
+        prefs.setDriverState(DriverState.EN_ROUTE.value)
+    }
+
+    /**
+     * Guarda lo que abrió el servidor y deja listo el modo. [trip]: su fila de
+     * la bandeja. La autorización va al final, con el resto ya listo: al
+     * aparecer, la pantalla pasa al seguimiento. No se corta a la mitad.
+     */
+    private suspend fun adopt(auth: TripAuthorization, trip: PendingTrip? = null) = withContext(NonCancellable) {
+        auth.config?.let { prefs.saveOperationalConfig(it) }
+        // Si la respuesta no lo dice, vale lo que decía la bandeja.
+        val isFree = if (auth.operationType == null) trip?.isFree == true else auth.operationType == "free"
+        if (!isFree) {
+            val tripId = auth.tripID ?: auth.authorizationID
+            if (prefs.activeTrip.first()?.tripId != tripId) openTrip(tripId, trip)
+        } else {
+            // Libre: sin ActiveTrip, la pantalla lo muestra como seguimiento libre.
+            prefs.clearActiveTrip()
+            prefs.setDriverState(null)
+        }
         prefs.setAuthorization(
             LocalAuthorization(
                 id = auth.authorizationID,
                 plate = auth.plate,
-                operationType = auth.operationType,
+                operationType = if (isFree) "free" else "trip",
                 profile = auth.profile,
                 tripId = auth.tripID
             )
         )
-        auth.config?.let { prefs.saveOperationalConfig(it) }
-        val isTrip = auth.operationType != "free"
-        val tripId = auth.tripID
-        if (isTrip && tripId != null) {
-            if (prefs.activeTrip.first()?.tripId != tripId) {
-                prefs.setActiveTrip(ActiveTrip(tripId, "", "", "", System.currentTimeMillis()))
-                prefs.setDriverState(DriverState.EN_ROUTE.value)
-            }
-        } else {
-            // Libre (sin ActiveTrip: la pantalla lo muestra como seguimiento
-            // libre) o viaje todavía sin crear.
-            prefs.clearActiveTrip()
-            prefs.setDriverState(null)
-        }
-        return isTrip && tripId == null
     }
 
     // ------------------------------------------------------------------
@@ -490,30 +561,36 @@ class DeviceRepository @Inject constructor(
     /** Código HTTP del último intento de cierre (0 = sin respuesta). */
     @Volatile private var lastCloseCode = 0
 
-    /** true si no queda cierre pendiente. Lo llaman SyncWorker, Splash y el canje. */
+    /** El servidor ya respondió la bandeja: tiene los métodos de los viajes. */
+    @Volatile private var serverHasTrips = false
+
+    /** true si no queda cierre pendiente. Lo llaman SyncWorker, Splash y el inicio de un viaje. */
     suspend fun retryPendingAuthClose(): Boolean {
         val (id, closedAt) = prefs.pendingAuthCloseSnapshot() ?: return true
         // Autorización de prueba local (APK debug): no existe en el servidor.
         if (id.startsWith(LOCAL_TEST_AUTH_PREFIX)) {
-            prefs.setPendingAuthClose(null)
+            prefs.clearPendingAuthClose(id)
             return true
         }
         return try {
-            val res = tripAuthApi.close(id, CloseAuthorizationRequest(Instant.ofEpochMilli(closedAt).toString()))
+            val res = tripAuthApi.close(id, CloseAuthorizationRequest(IngestMapper.isoSeconds(closedAt)))
+            res.body()?.close()
             val errText = res.errorBody()?.string()
             lastCloseCode = res.code()
             when {
-                // 200 = cerrada; 409 = ya estaba cerrada; 404 del contrato = no
-                // existe o es de otro teléfono. Un 404 sin el cuerpo de error es
-                // una ruta que el servidor todavía no tiene: se reintenta.
-                res.isSuccessful || res.code() == 409 || HttpContract.isContract404(res.code(), errText) -> {
-                    prefs.setPendingAuthClose(null)
+                // 200 = cerrada; 409 = ya estaba cerrada; 404 = no existe o es
+                // de otro teléfono. Un 404 sin el cuerpo del contrato, de un
+                // servidor que nunca respondió la bandeja, es una ruta que
+                // todavía no tiene: se reintenta.
+                res.isSuccessful || res.code() == 409 || (res.code() == 404 && serverHasTrips) ||
+                    HttpContract.isContract404(res.code(), errText) -> {
+                    prefs.clearPendingAuthClose(id)
                     true
                 }
                 // Regla 3: un 422 no se reintenta.
                 res.code() == 422 -> {
                     Log.e(TAG, "Cierre de autorización rechazado por 422: se descarta")
-                    prefs.setPendingAuthClose(null)
+                    prefs.clearPendingAuthClose(id)
                     true
                 }
                 else -> false
@@ -527,20 +604,26 @@ class DeviceRepository @Inject constructor(
     /**
      * Método 16, al abrir la app con red. La autorización del servidor manda,
      * salvo la que el teléfono tiene pendiente de cierre (R1). Con error o sin
-     * red no se toca nada.
+     * red no se toca nada. También después de un inicio de viaje sin respuesta.
+     * [known]: la bandeja, para completar origen y destino. true si el servidor
+     * respondió cuál hay abierto (o que no hay ninguno).
      */
-    suspend fun reconcileOnStart() {
-        if (!networkUtil.isOnline() || !prefs.isDeviceActivated()) return
+    suspend fun reconcileOnStart(known: List<PendingTrip> = emptyList()): Boolean {
+        if (!networkUtil.isOnline() || !prefs.isDeviceActivated()) return false
+        // El seguimiento de prueba no existe en el servidor: no hay qué comparar.
+        if (prefs.authorizationSnapshot()?.id?.startsWith(LOCAL_TEST_AUTH_PREFIX) == true) return false
         val noPendingClose = retryPendingAuthClose()
-        try {
+        return try {
             val res = tripAuthApi.active()
-            if (!res.isSuccessful) { res.errorBody()?.close(); return }
-            val text = res.body()?.use { it.string() }?.trim() ?: return
+            if (!res.isSuccessful) { res.errorBody()?.close(); return false }
+            val text = res.body()?.use { it.string() }?.trim() ?: return false
             // Si mientras tanto /auth rechazó el código y se borró el registro,
             // la respuesta (pedida con el token viejo) ya no se aplica.
-            if (!prefs.isDeviceActivated()) return
-            val server = if (text.isEmpty() || text == "null") null
-                else json.decodeFromString(TripAuthorization.serializer(), text)
+            if (!prefs.isDeviceActivated()) return false
+            // Solo el literal `null` dice "no hay ninguno": un cuerpo vacío
+            // puede ser un método a medio hacer y no cierra un viaje en curso.
+            if (text.isEmpty()) return false
+            val server = if (text == "null") null else TripAuthorization.parse(json, text) ?: return false
             val local = prefs.authorizationSnapshot()
             when {
                 server == null && local != null -> {
@@ -554,10 +637,13 @@ class DeviceRepository @Inject constructor(
                     if (noPendingClose) Log.w(TAG, "Autorización cerrada localmente sigue abierta")
                 }
                 server != null && (local == null || local.id != server.authorizationID ||
-                    local.tripId != server.tripID) -> adopt(server)
+                    local.tripId != server.tripID) ->
+                    adopt(server, known.find { it.id == server.tripID })
             }
+            true
         } catch (e: Exception) {
             Log.w(TAG, "No se pudo consultar la autorización abierta: ${e.javaClass.simpleName}")
+            false
         }
     }
 
@@ -567,6 +653,4 @@ class DeviceRepository @Inject constructor(
         text?.takeIf { it.isNotBlank() }?.let {
             runCatching { json.decodeFromString(ApiErrorBody.serializer(), it) }.getOrNull()
         }
-
-    private fun errorMessage(text: String?): String? = parseError(text)?.message?.takeIf { it.isNotBlank() }
 }

@@ -11,7 +11,9 @@ import com.rusertech.mobile.data.remote.api.IngestMapper
 import com.rusertech.mobile.data.remote.api.IngestPoint
 import com.rusertech.mobile.data.remote.api.TrackingApi
 import com.rusertech.mobile.di.ApplicationScope
+import com.rusertech.mobile.util.Countdown
 import com.rusertech.mobile.util.DataUsage
+import com.rusertech.mobile.util.Evento
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -43,8 +45,8 @@ import javax.inject.Singleton
  * 4. las fotos, de a una y con su propio candado: con mala señal tardan
  *    minutos y no frenan a lo anterior.
  *
- * Cuándo: apenas se guarda algo y, mientras quede algo pendiente, cada
- * [CHECK_EVERY_MS] si hay red. Con el servidor caído o la conexión cortada se
+ * Cuándo: mientras quede algo pendiente, cada [CHECK_EVERY_MS] si hay red
+ * (timer de despacho, TDESP). Un SOS no lo espera ([sendUrgent]). Con el servidor caído o la conexión cortada se
  * espera [RETRY_DELAY_MS] y se prueba con un lote chico, para no gastar datos
  * reenviando la cola entera. Con el teléfono dormido este ciclo se detiene
  * solo (no despierta al procesador); WorkManager es el respaldo.
@@ -76,6 +78,16 @@ class IngestSender @Inject constructor(
 
     /** Aviso de "hay algo nuevo en la cola"; varios avisos juntos valen por uno. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    /** Ídem, para lo que no espera al timer de despacho. */
+    private val hurry = Channel<Unit>(Channel.CONFLATED)
+
+    /** Referencia del timer de despacho (TDESP), reloj monotónico. */
+    private val dispatchAnchor = SystemClock.elapsedRealtime()
+
+    /** Próximo vencimiento del timer de despacho, para la pantalla (reloj monotónico). */
+    fun nextDispatchAt(nowMs: Long = SystemClock.elapsedRealtime()): Long =
+        nowMs + Countdown.untilNextTick(dispatchAnchor, CHECK_EVERY_MS, nowMs)
 
     /**
      * SOS que están saliendo en este momento (envío urgente o lote). El
@@ -129,14 +141,19 @@ class IngestSender @Inject constructor(
         wake.trySend(Unit)
     }
 
-    /** Pide un envío sin esperarlo (al guardar un registro). */
-    fun requestSend() {
+    /**
+     * Pide un envío sin esperarlo (al guardar un registro). Sale cuando vence
+     * el timer de despacho, como mucho en [CHECK_EVERY_MS]; con [now], ya.
+     */
+    fun requestSend(now: Boolean = false) {
+        if (now) hurry.trySend(Unit)
         wake.trySend(Unit)
     }
 
-    /** Mientras quede algo en la cola: enviar, y volver a mirar cada [CHECK_EVERY_MS]. */
+    /** Mientras quede algo en la cola, un ciclo por cada vencimiento del timer. */
     private suspend fun drain() {
         while (true) {
+            waitForDispatch()
             val pending = try {
                 step()
             } catch (e: CancellationException) {
@@ -146,8 +163,19 @@ class IngestSender @Inject constructor(
                 true
             }
             if (!pending) return
-            withTimeoutOrNull(CHECK_EVERY_MS) { wake.receive() }
         }
+    }
+
+    /**
+     * Espera al timer de despacho (TDESP, pedido de Matías del 31/12/2026: los
+     * envíos salen cada 5 s, a ritmo fijo) o a un pedido urgente. El timer es
+     * una cuenta sobre el reloj: sin nada pendiente no gasta nada.
+     */
+    private suspend fun waitForDispatch() {
+        val wait = nextDispatchAt() - SystemClock.elapsedRealtime()
+        // Recién vencido (la espera terminó un instante antes): toca el siguiente.
+        val ms = if (wait < DISPATCH_MARGIN_MS) wait + CHECK_EVERY_MS else wait
+        withTimeoutOrNull(ms) { hurry.receive() }
     }
 
     /** Un ciclo; true si todavía queda algo en la cola. */
@@ -316,7 +344,7 @@ class IngestSender @Inject constructor(
     /** Registros que cambiaron (recibieron su posición): se prueban ya. */
     fun retryNow(queueIds: List<Long>) {
         queueIds.forEach { rejected.remove(it) }
-        requestSend()
+        requestSend(now = true)
     }
 
     private suspend fun sendLightLocked(): Int {
@@ -600,7 +628,7 @@ class IngestSender @Inject constructor(
         checkStillOwner(asset)
         val response = api.ingestPoints(rows.map { IngestMapper.record(asset, it) })
         if (response.isSuccessful) {
-            logRepeated(response.body()?.accepted, rows.size)
+            logRepeated(response.body()?.accepted, rows.map { it.eventID })
             HTTP_OK
         } else {
             response.errorBody()?.close()
@@ -615,10 +643,13 @@ class IngestSender @Inject constructor(
         CODE_UNREADABLE
     }
 
-    /** Un 200 entrega todo el lote; lo que no suma en `accepted` ya estaba en el servidor. */
-    private fun logRepeated(accepted: Int?, sent: Int) {
-        if (accepted == null || accepted < sent) {
-            android.util.Log.w(TAG, "/ingest respondió 200 con accepted=$accepted de $sent")
+    /**
+     * Un 200 entrega todo el lote. Lo que no suma en `accepted` ya estaba en el
+     * servidor, o no lo aceptó: con los eventID se sabe cuál mirar.
+     */
+    private fun logRepeated(accepted: Int?, eventIds: List<Int>) {
+        if (accepted == null || accepted < eventIds.size) {
+            android.util.Log.w(TAG, "/ingest respondió 200 con accepted=$accepted de ${eventIds.size}, eventID ${eventIds.distinct()}")
         }
     }
 
@@ -638,7 +669,7 @@ class IngestSender @Inject constructor(
 
     /** Sin cancelación a mitad: un 200 ya recibido no se vuelve a mandar. */
     private suspend fun onAccepted(rows: List<QueueRow>) = withContext(NonCancellable) {
-        val events = rows.filter { it.eventID != IngestMapper.EVENT_POSITION && it.eventID != IngestMapper.EVENT_HEARTBEAT }
+        val events = rows.filter { it.eventID != Evento.EVENTO_POSICION }
         // Custodia: un SOS demorado no deja ningún aviso en pantalla.
         val hideSos = events.any { it.eventID == SOS_ID } && prefs.isCustodyProfile()
         DeliveryNotes.onDelivered(
@@ -690,7 +721,7 @@ class IngestSender @Inject constructor(
                 val code = response.code()
                 response.errorBody()?.close()
                 if (response.isSuccessful) {
-                    logRepeated(response.body()?.accepted, 1)
+                    logRepeated(response.body()?.accepted, listOf(record.eventID))
                     // Si no se puede marcar (memoria llena), la foto espera
                     // antes de volver a salir: pesa cientos de KB.
                     photoFailed(id)
@@ -755,8 +786,9 @@ class IngestSender @Inject constructor(
         /** Carpeta de la caché con lo que se comparte (la misma de MapScreen). */
         private const val SHARED_DIR = "shared"
         private const val SHARED_MIN_AGE_MS = 15 * 60_000L
-        /** Cada cuánto se mira si hay red y algo pendiente (Matías, 26/12/2026). */
+        /** Timer de despacho (TDESP): cada cuánto sale lo pendiente (Matías, 31/12/2026). */
         const val CHECK_EVERY_MS = 5_000L
+        private const val DISPATCH_MARGIN_MS = 100L
         /** Espera después de una falla del servidor o de la conexión. */
         const val RETRY_DELAY_MS = 15_000L
         /** Espera después de un 403 (el operador revocó el acceso); corta, por si se reactiva. */
@@ -766,7 +798,7 @@ class IngestSender @Inject constructor(
         /** Lote de prueba después de una falla. */
         const val PROBE_BATCH = 25
         private const val MAX_SOS = 100
-        private val SOS_ID = IngestMapper.EVENT_IDS.getValue(com.rusertech.mobile.domain.model.EventType.SOS.code)
+        private const val SOS_ID = Evento.EVENTO_PANICO
         /** Fotos por ciclo (cada una en su pedido). */
         const val MAX_PHOTOS_PER_CYCLE = 5
         /** Espera de una foto que falló: 1 min, después el doble, hasta 1 h. */

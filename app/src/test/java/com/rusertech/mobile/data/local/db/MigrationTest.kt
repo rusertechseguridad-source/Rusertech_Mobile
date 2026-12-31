@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.rusertech.mobile.di.MIGRATION_7_8
+import com.rusertech.mobile.di.MIGRATION_9_10
 import com.rusertech.mobile.di.MIGRATION_8_9
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -30,9 +31,11 @@ class MigrationTest {
 
     @After fun teardown() { db.close(); context.deleteDatabase(name) }
 
-    private fun createV7(fill: (SQLiteDatabase) -> Unit) {
+    private fun createV7(fill: (SQLiteDatabase) -> Unit) = create(7, fill)
+
+    private fun create(version: Int, fill: (SQLiteDatabase) -> Unit) {
         val file = context.getDatabasePath(name).apply { parentFile!!.mkdirs() }
-        val schema = JSONObject(File("schemas/com.rusertech.mobile.data.local.db.AppDatabase/7.json").readText())
+        val schema = JSONObject(File("schemas/com.rusertech.mobile.data.local.db.AppDatabase/$version.json").readText())
             .getJSONObject("database")
         SQLiteDatabase.openOrCreateDatabase(file, null).use { sql ->
             val entities = schema.getJSONArray("entities")
@@ -48,10 +51,10 @@ class MigrationTest {
             val setup = schema.getJSONArray("setupQueries")
             for (i in 0 until setup.length()) sql.execSQL(setup.getString(i))
             fill(sql)
-            sql.version = 7
+            sql.version = version
         }
         db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(MIGRATION_7_8, MIGRATION_8_9).allowMainThreadQueries().build()
+            .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).allowMainThreadQueries().build()
     }
 
     private fun SQLiteDatabase.point(id: Int, synced: Int, heartbeat: Int = 0, age: String = "NULL", battery: Int = 80) = execSQL(
@@ -75,7 +78,7 @@ class MigrationTest {
             sql.execSQL("INSERT INTO pending_attachments (id, localPath, type, notes, latitude, longitude, timestamp, isUploaded) VALUES (1, '/x.jpg', 'OTHER', '', 0, 0, 1700000000000, 0)")
         }
         val queue = db.queueDao().nextLight(emptyList(), 50)
-        assertEquals(listOf(0, 11, 3), queue.map { it.eventID })
+        assertEquals(listOf(1, 1, 103), queue.map { it.eventID })
 
         val point = queue[0]
         assertEquals(1_700_000_002L, point.epoch)
@@ -92,6 +95,7 @@ class MigrationTest {
         assertEquals("peaje", queue[2].message)
 
         val sos = db.queueDao().nextSos(emptyList(), 10).single()
+        assertEquals(2, sos.eventID)
         assertNull(sos.lat)
         assertEquals(255, sos.posAge)
 
@@ -102,7 +106,7 @@ class MigrationTest {
         assertEquals(listOf(3L), db.locationDao().getUnsynced().map { it.id })
         assertEquals(setOf(1L, 2L), db.eventDao().getUnsynced().map { it.id }.toSet())
         // La cola sigue numerando después de lo migrado.
-        val next = db.queueDao().insert(QueueEntity(epoch = 1, eventID = 0, posAge = 0, lat = 0.0, lon = 0.0, speed = 0, course = 0, bat = 0))
+        val next = db.queueDao().insert(QueueEntity(epoch = 1, eventID = 1, posAge = 0, lat = 0.0, lon = 0.0, speed = 0, course = 0, bat = 0))
         assertTrue(next > sos.id)
     }
 
@@ -112,5 +116,22 @@ class MigrationTest {
         db.configDao().put(ConfigEntity("a", "1")); db.configDao().put(ConfigEntity("a", "2"))
         assertEquals("2", db.configDao().get("a"))
         assertEquals(0, db.heldDao().count())
+    }
+
+    /** De la 9: lo que falta enviar, y lo retenido de otro cliente, pasa a los números nuevos. */
+    @Test fun pendingRowsGetTheNewEventNumbers() = runBlocking {
+        val old = listOf(0, 1, 2, 3, 10, 11, 16, 19)
+        create(9) { sql ->
+            old.forEachIndexed { i, id ->
+                sql.execSQL("INSERT INTO events (id, epoch, eventID) VALUES (${i + 1}, ${1_700_000_000 + i}, $id)")
+                sql.execSQL("INSERT INTO held_events (id, owner, epoch, eventID) VALUES (${i + 1}, 'x', ${1_700_000_000 + i}, $id)")
+            }
+        }
+        val expected = listOf(1, 2, 102, 103, 110, 1, 116, 119)
+        assertEquals(expected, (1L..8L).map { db.queueDao().row(it)!!.eventID })
+        db.query("SELECT eventID FROM held_events ORDER BY id", null).use { c ->
+            assertEquals(expected, buildList { while (c.moveToNext()) add(c.getInt(0)) })
+        }
+        assertEquals("el SOS sigue saliendo primero", 2L, db.queueDao().nextSos(emptyList(), 10).single().id)
     }
 }

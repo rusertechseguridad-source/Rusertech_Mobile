@@ -37,7 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /** Destino al abrir la app. */
-enum class StartDestination { LOADING, TRACKING, ACTIVATION, TRIP_CODE, CREATE_TRIP }
+enum class StartDestination { LOADING, TRACKING, ACTIVATION, TRIPS }
 
 @HiltViewModel
 class SplashViewModel @Inject constructor(
@@ -120,17 +120,15 @@ class SplashViewModel @Inject constructor(
         // 1.3.0: token fresco de /auth en cada apertura, sin demorar la
         // entrada (sin red o con error se sigue con el guardado).
         appScope.launch { deviceRepository.authenticate() }
-        // Con un código abierto se va directo al seguimiento (el SOS no espera
+        // Con un viaje abierto se va directo al seguimiento (el SOS no espera
         // a la red) y la consulta al servidor sigue aparte: si el operador lo
-        // cerró, la pantalla de seguimiento pasa sola al ingreso de código.
+        // cerró, la pantalla de seguimiento pasa sola a la bandeja de viajes.
         if (prefs.authorizationSnapshot() != null) {
             appScope.launch { deviceRepository.reconcileOnStart() }
         } else {
             withTimeoutOrNull(RECONCILE_TIMEOUT_MS) { deviceRepository.reconcileOnStart() }
         }
-        val auth = prefs.authorizationSnapshot() ?: return StartDestination.TRIP_CODE
-        if (!auth.isFree && prefs.activeTrip.first() == null) return StartDestination.CREATE_TRIP
-        return StartDestination.TRACKING
+        return if (deviceRepository.hasOpenTrip()) StartDestination.TRACKING else StartDestination.TRIPS
     }
 
     private companion object { const val RECONCILE_TIMEOUT_MS = 8_000L }

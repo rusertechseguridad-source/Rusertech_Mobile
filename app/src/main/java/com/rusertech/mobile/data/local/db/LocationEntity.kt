@@ -20,9 +20,8 @@ data class LocationEntity(
     val timestamp: Long,
     val tripId: String? = null,
     val isSynced: Boolean = false,
-    // Heartbeat de presencia: punto emitido sin fix nuevo, con la última
-    // posición conocida. En el payload viaja como Meta.heartbeat +
-    // staleLocation/staleAgeSeconds (mismo patrón que los eventos sin fix).
+    // Registro sin fix nuevo: repite la última posición conocida con la hora
+    // en que se generó. En `/ingest` es una posición más, con su `posAge` real.
     val isHeartbeat: Boolean = false,
     // Antigüedad del fix reutilizado al momento de emitir el heartbeat.
     val fixAgeSeconds: Long? = null,
@@ -35,7 +34,9 @@ data class LocationEntity(
     // Estado operativo declarado al guardar la fila (DriverState).
     val driverState: String? = null,
     // Fila de la cola `events` que lleva este registro al servidor. Al
-    // confirmarse el envío esa fila se borra y esta queda como enviada.
+    // confirmarse el envío esa fila se borra y esta queda como enviada. null =
+    // punto del recorrido que no se envía (entre dos registros de 30 s): sirve
+    // para el mapa y las métricas y se guarda con isSynced = true.
     val queueId: Long? = null
 ) {
     /**

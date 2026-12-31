@@ -18,9 +18,10 @@ import androidx.room.RoomDatabase
 //              las tres tablas anteriores, que pasan a ser las internas (mapa,
 //              métricas e historial).
 // version = 9: `held_events`, lo que quedó sin enviar de otro cliente.
+// version = 10: mismo esquema; los eventID guardados pasan a la numeración CERSAT.
 @Database(
     entities = [LocationEntity::class, EventEntity::class, AttachmentEntity::class, QueueEntity::class, ConfigEntity::class, HeldEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

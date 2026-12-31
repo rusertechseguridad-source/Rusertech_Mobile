@@ -21,24 +21,25 @@ object Routes {
     const val INGEST = "ingest"
 
     // ── Propuestas al servidor (P-84): todavía no existen ───────────────
-    /** Canjear el código por viaje o seguimiento libre. */
-    const val CODE = "code"
-    /** Autorización vigente del teléfono. */
-    const val CODE_ACTIVE = "code/active"
-    /** Cerrar la autorización (fin del viaje o del seguimiento). */
-    const val CODE_CLOSE = "code/{id}/close"
-    /** Crear un viaje. */
+    /** GET: viajes del conductor. POST: iniciar uno autorizado. */
     const val TRIP = "trip"
-    /** Viaje en curso de una patente. */
+    /** Viaje o seguimiento abierto en este teléfono. */
     const val TRIP_ACTIVE = "trip/active"
-    /** Finalizar un viaje. */
-    const val TRIP_END = "trip/{id}/end"
+    /** Cerrarlo (fin del viaje o del seguimiento). */
+    const val TRIP_CLOSE = "trip/{id}/close"
 
     // ── Solo para teléfonos 1.1.x (API anterior) ────────────────────────
     const val LOGIN = "api/v1/mobile/login"
+    const val LEGACY_TRIP_COMPLETE = "api/v1/trips/{id}/complete"
 
     /** Rutas que van sin credencial: el interceptor no les agrega el Bearer. */
     val NO_CREDENTIAL = setOf(ACTIVATE, AUTH, LOGIN)
+
+    /** true si es un pedido de los viajes: la bandeja, el abierto, iniciar o cerrar. */
+    fun isTrip(encodedPath: String): Boolean = matches(encodedPath, setOf(TRIP, TRIP_ACTIVE)) ||
+        TRIP_CLOSE_PATH.containsMatchIn(encodedPath.trimEnd('/'))
+
+    private val TRIP_CLOSE_PATH = Regex("/trip/[^/]+/close$")
 
     /**
      * true si [encodedPath] (de la URL del pedido) es una de [routes]. Compara

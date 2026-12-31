@@ -41,14 +41,18 @@ object SyncScheduler {
      *   puede estar en un backoff largo (horas) por fallas anteriores, y
      *   arranca de cero. Si había uno corriendo se cancela; el servidor
      *   descarta lo que se reenvíe.
+     * @param delayMs espera antes de correr. Al guardar un evento común le da
+     *   tiempo al timer de despacho: el trabajo es solo el respaldo por si el
+     *   proceso muere.
      */
-    fun enqueueSyncNow(context: Context, urgent: Boolean = false) {
+    fun enqueueSyncNow(context: Context, urgent: Boolean = false, delayMs: Long = 0L) {
         try {
             val request = OneTimeWorkRequestBuilder<SyncWorker>()
                 .setConstraints(
                     Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
                 )
                 .setBackoffCriteria(BackoffPolicy.LINEAR, SYNC_NOW_BACKOFF_MIN, TimeUnit.MINUTES)
+                .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
                 .addTag(SYNC_NOW_WORK)
                 .build()
             // KEEP (lo que no es SOS): si ya hay uno esperando la red o

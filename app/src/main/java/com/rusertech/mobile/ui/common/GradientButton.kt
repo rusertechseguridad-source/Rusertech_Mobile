@@ -24,6 +24,6 @@ fun GradientButton(text: String, enabled: Boolean = true, loading: Boolean = fal
         contentAlignment = Alignment.Center
     ) {
         if (loading) CircularProgressIndicator(Modifier.size(20.dp), color = DeepSpaceTop, strokeWidth = 2.dp)
-        else Text(text, fontSize = 16.sp, fontWeight = FontWeight.W500, color = if (enabled) IconOnGlow else TextMuted)
+        else Text(text, fontSize = 16.sp, fontWeight = FontWeight.W500, color = if (enabled) IconOnGlow else TextSecondary)
     }
 }

@@ -17,6 +17,10 @@ interface LocationDao {
     @Query("UPDATE pending_locations SET isSynced = 1 WHERE queueId IN (:queueIds)")
     suspend fun markSynced(queueIds: List<Long>)
 
+    /** Un punto ya guardado pasa a ser el de un registro de la cola; 0 = ya no está. */
+    @Query("UPDATE pending_locations SET queueId = :queueId, isSynced = 0 WHERE id = :id AND queueId IS NULL")
+    suspend fun linkToQueue(id: Long, queueId: Long): Int
+
     /** Borra lo enviado anterior a [before]; la última posición se conserva siempre. */
     @Query("DELETE FROM pending_locations WHERE isSynced = 1 AND timestamp < :before AND id != (SELECT MAX(id) FROM pending_locations)")
     suspend fun purgeSynced(before: Long)
@@ -33,12 +37,15 @@ interface LocationDao {
     @Query("DELETE FROM pending_locations WHERE isSynced = 1 AND (:current IS NULL OR authorizationId IS NULL OR authorizationId != :current) AND id != (SELECT MAX(id) FROM pending_locations)")
     suspend fun purgeSyncedOutside(current: String?)
 
-    /** Métricas: hora del último registro guardado (posición o latido). */
-    @Query("SELECT MAX(timestamp) FROM pending_locations")
+    /** Métricas: hora del último registro para el servidor. */
+    @Query("SELECT MAX(timestamp) FROM pending_locations WHERE queueId IS NOT NULL")
     fun observeLastRecordAt(): Flow<Long?>
 
-    /** Métricas: posiciones registradas en el recorrido (sin latidos). null = todas. */
-    @Query("SELECT COUNT(*) FROM pending_locations WHERE isHeartbeat = 0 AND (:auth IS NULL OR authorizationId = :auth)")
+    /**
+     * Métricas: registros de posición del recorrido, enviados o por enviar: los
+     * mismos que tiene que tener el servidor. null = todos.
+     */
+    @Query("SELECT COUNT(*) FROM pending_locations WHERE queueId IS NOT NULL AND (:auth IS NULL OR authorizationId = :auth)")
     fun observePointCount(auth: String?): Flow<Int>
 
     /**

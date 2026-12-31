@@ -165,9 +165,9 @@ class SosRepository @Inject constructor(
             onSaved = { position ->
                 // La vibración confirma un SOS ya guardado en el teléfono.
                 confirmByTouch(silent)
-                if (position == EventRepository.SavedPosition.NONE) {
-                    requestFixForQueuedSos(identity)
-                }
+                // Con el seguimiento detenido nadie manda una posición después:
+                // una vieja (por ejemplo, la del último viaje) no alcanza.
+                if (position != EventRepository.SavedPosition.CURRENT) requestFixForQueuedSos(identity)
                 saved.complete(
                     when (position) {
                         EventRepository.SavedPosition.NONE -> Result.QUEUED_NO_POSITION
@@ -227,8 +227,8 @@ class SosRepository @Inject constructor(
     }
 
     /**
-     * SOS guardado sin ninguna posición con el seguimiento detenido: el SOS ya
-     * sale sin ubicación, pero nadie está pidiendo una. Se pide un fix único
+     * SOS guardado sin la posición actual con el seguimiento detenido: el SOS ya
+     * sale (sin ubicación o con una vieja), pero nadie está pidiendo otra. Se pide un fix único
      * al sistema y, si llega, se manda como una posición más (y completa el
      * SOS si todavía no había salido). Con el seguimiento activo no hace
      * falta: el servicio manda cada posición.
@@ -266,15 +266,18 @@ class SosRepository @Inject constructor(
                     eventRepository.onFixAvailable(identity, fix.latitude, fix.longitude)
                     // El SOS pudo haber salido ya sin ubicación: esta posición
                     // le dice al operador dónde está el conductor.
+                    val nowMs = System.currentTimeMillis()
+                    val ageMs = TrackingService.fixAgeMs(fix)
                     locationRepository.saveLocation(identity, LocationPoint(
                         latitude = fix.latitude, longitude = fix.longitude,
-                        accuracy = fix.accuracy, speed = fix.speed,
+                        accuracy = fix.accuracy, speed = if (fix.hasSpeed()) fix.speed else LocationPoint.SPEED_UNKNOWN,
                         heading = if (fix.hasBearing()) fix.bearing else 0f,
                         altitude = fix.altitude,
                         battery = BatteryUtil.getLevel(context),
-                        timestamp = TrackingService.fixTimestamp(fix, System.currentTimeMillis()),
-                        tripId = prefs.activeTrip.firstOrNull()?.tripId
-                    ))
+                        timestamp = TrackingService.fixTimestamp(fix, nowMs),
+                        tripId = prefs.activeTrip.firstOrNull()?.tripId,
+                        fixAgeSeconds = ageMs?.div(1000)
+                    ), recordTimeMs = TrackingService.recordTime(fix, ageMs, nowMs), now = true)
                 } else {
                     Log.w("SosRepository", "Sin fix para el SOS en cola; se reintenta al volver a la pantalla o al activar la ubicación")
                 }

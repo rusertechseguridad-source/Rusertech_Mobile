@@ -25,7 +25,7 @@ tradicional. Offline-first. Backend: repo hermano `..\Rusertech_Mobile_API`
 (Next.js en Vercel) contra la base del SaaS.
 
 - Repo: `https://github.com/rusertechseguridad-source/Rusertech_Mobile` (rama `main`)
-- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.2.0 (6)
+- applicationId: `com.rusertech.mobile` · minSdk 26 · targetSdk 36 · versión 1.3.1 (8)
 - Backend: `BACKEND_BASE_URL = https://rusertechmobileapi.vercel.app/`
   (buildConfigField en `app/build.gradle.kts`)
 - Teléfono de pruebas: Redmi Note 8 (`ginkgo`, serie `15ee0514`), Android 11, MIUI.
@@ -86,6 +86,15 @@ Evidencia y reportes del auditor: `Desktop\Rusertech_Auditoria\` (fuera del repo
   APK instalado en el Redmi `292C8D9F…`, 161 tests. Falta ver los avisos en el
   teléfono (permiso apagado y un reinicio). Reporte
   `2026-12-29_autoencendido_y_gps_viejo.md`.
+
+- **1.3.1 (8), Room v10 (31/12/2026, pedidos de Matías):** `eventID` según la
+  tabla CERSAT (`util/Evento.kt`; los propios, desde 100), registro cada 30 s
+  justos (TGEN) y envío cada 5 s (TDESP), con las dos cuentas en chico en la
+  pantalla; `posAge` antes de `eventID`; sin `course` si `speed` es 0; bandeja de
+  viajes por `/trip` en lugar del código (el servidor todavía no lo tiene: se
+  prueba con el seguimiento de prueba, solo debug). Todos los pedidos reutilizan
+  una conexión (P-97). **Antes de instalar, P-98:** Matías pasa a la tabla nueva.
+  Sin probar en el teléfono. Reporte `2026-12-31_timers_cersat_viajes.md`.
 
 - 1.2.0 (6), `87cc68d`, en `origin/main`: activación por teléfono (F4) y
   código por viaje (F5), Room v7. Probado en el Redmi de punta a punta
@@ -263,8 +272,8 @@ FusedLocationProvider, Foreground Service, osmdroid.
    (`androidx.compose.runtime.saveable.rememberSaveable`,
    `kotlinx.serialization.json.jsonObject/jsonPrimitive`,
    `androidx.compose.ui.graphics.toArgb`, etc.).
-9. Migraciones de Room: siempre aditivas y encadenadas (hoy v9,
-   `MIGRATION_2_3` … `MIGRATION_8_9` en `DatabaseModule.kt`). Nunca
+9. Migraciones de Room: siempre aditivas y encadenadas (hoy v10,
+   `MIGRATION_2_3` … `MIGRATION_9_10` en `DatabaseModule.kt`). Nunca
    destructive migration.
 10. Config operativa remota (6 parámetros) llega en el login; los defaults
     locales en `OperationalConfig.kt` son obligatorios.

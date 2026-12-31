@@ -11,6 +11,7 @@ import com.rusertech.mobile.data.local.db.LocationEntity
 import com.rusertech.mobile.data.local.db.QueueCount
 import com.rusertech.mobile.data.local.db.QueueEntity
 import com.rusertech.mobile.data.remote.api.IngestMapper
+import com.rusertech.mobile.util.Evento
 import com.rusertech.mobile.util.eventSubtype
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,12 +28,20 @@ import javax.inject.Singleton
 @Singleton
 class RecordStore @Inject constructor(private val db: AppDatabase) {
 
-    suspend fun saveLocation(row: LocationEntity): Long = db.withTransaction {
+    /**
+     * Registro de posición para el servidor. [recordTimeMs]: hora en que se
+     * generó; la del fix es esa menos `posAge`. [trackId]: fila del recorrido
+     * que ya guardó este mismo fix; se usa esa en lugar de duplicarla.
+     */
+    suspend fun saveLocation(
+        row: LocationEntity, recordTimeMs: Long = row.timestamp, trackId: Long? = null
+    ): Long = db.withTransaction {
         val queueId = db.queueDao().insert(
             QueueEntity(
-                epoch = row.timestamp / 1000,
-                eventID = if (row.isHeartbeat) IngestMapper.EVENT_HEARTBEAT else IngestMapper.EVENT_POSITION,
-                posAge = if (row.isHeartbeat) IngestMapper.posAge(row.fixAgeSeconds) else 0,
+                epoch = recordTimeMs / 1000,
+                eventID = Evento.EVENTO_POSICION,
+                // Sin antigüedad conocida, un fix nuevo es de ahora y uno repetido, viejo.
+                posAge = if (row.isHeartbeat) IngestMapper.posAge(row.fixAgeSeconds) else IngestMapper.posAge(row.fixAgeSeconds ?: 0),
                 lat = IngestMapper.round5(row.latitude),
                 lon = IngestMapper.round5(row.longitude),
                 // Sin una posición nueva no hay velocidad ni rumbo medibles.
@@ -41,17 +50,25 @@ class RecordStore @Inject constructor(private val db: AppDatabase) {
                 bat = IngestMapper.battery(row.battery)
             )
         )
-        db.locationDao().insert(row.copy(queueId = queueId))
+        if (trackId != null && db.locationDao().linkToQueue(trackId, queueId) > 0) trackId
+        else db.locationDao().insert(row.copy(queueId = queueId))
     }
 
     /**
-     * Latido de un teléfono que nunca tuvo una posición: solo a la cola, sin
+     * Punto del recorrido entre dos registros: queda solo en el teléfono, para
+     * el mapa, las métricas y la velocidad de los eventos. No se envía.
+     */
+    suspend fun saveTrackPoint(row: LocationEntity): Long =
+        db.locationDao().insert(row.copy(isSynced = true, queueId = null))
+
+    /**
+     * Registro de un teléfono que nunca tuvo una posición: solo a la cola, sin
      * `lat`/`lon`. No hay nada que mostrar en el mapa.
      */
     suspend fun savePresenceWithoutPosition(timeMs: Long, batteryPct: Int) {
         db.queueDao().insert(
             QueueEntity(
-                epoch = timeMs / 1000, eventID = IngestMapper.EVENT_HEARTBEAT,
+                epoch = timeMs / 1000, eventID = Evento.EVENTO_POSICION,
                 posAge = IngestMapper.POS_AGE_MAX, lat = null, lon = null, speed = null, course = null,
                 bat = IngestMapper.battery(batteryPct)
             )

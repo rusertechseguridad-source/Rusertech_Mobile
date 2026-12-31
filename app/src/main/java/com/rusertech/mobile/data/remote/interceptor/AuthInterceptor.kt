@@ -23,7 +23,8 @@ import javax.inject.Singleton
  * - 1.3.0: si hay sesión, agrega `Authorization: Bearer <token de /auth>` y
  *   quita `X-Hub-Api-Key`.
  * - 403 → acceso revocado: se detiene el tracking. La credencial NO se borra
- *   acá: una suspensión temporal se recupera sola.
+ *   acá: una suspensión temporal se recupera sola. En los viajes no detiene nada
+ *   ([Routes.isTrip]): se consulta a /auth, que confirma si es una baja.
  * - 401 → token vencido o desconocido: el tracking sigue y se avisa, y se pide
  *   un token nuevo a /auth (como máximo una vez por minuto). La cola reintenta
  *   sola con el token nuevo.
@@ -70,7 +71,9 @@ class AuthInterceptor @Inject constructor(
         if (withoutCredential) return response
 
         when (response.code) {
-            403 -> authEventBus.notifyAccessRevoked()
+            // En los viajes, un 403 puede ser de ese viaje y no del teléfono: no
+            // corta el seguimiento. Si es una baja, la confirma /auth.
+            403 -> if (Routes.isTrip(path)) usedToken?.let { reauthenticate(it) } else authEventBus.notifyAccessRevoked()
             401 -> {
                 authEventBus.notifyCredentialWarning()
                 usedToken?.let { reauthenticate(it) }
@@ -79,7 +82,7 @@ class AuthInterceptor @Inject constructor(
         return response
     }
 
-    /** Token nuevo de /auth tras un 401, como máximo una vez por minuto. */
+    /** Token nuevo de /auth tras un 401 (o un 403 de los viajes), como máximo una vez por minuto. */
     private fun reauthenticate(rejectedToken: String) {
         val now = System.currentTimeMillis()
         if (now - lastReauthAt.get() < REAUTH_MIN_INTERVAL_MS) return
@@ -88,7 +91,7 @@ class AuthInterceptor @Inject constructor(
         appScope.launch {
             try {
                 val outcome = deviceRepository.get().authenticate(rejectedToken)
-                Log.w(TAG, "Token renovado tras un 401: $outcome")
+                Log.w(TAG, "Token pedido de nuevo a /auth: $outcome")
             } catch (e: Exception) {
                 Log.w(TAG, "No se pudo renovar el token: ${e.javaClass.simpleName}")
             } finally {

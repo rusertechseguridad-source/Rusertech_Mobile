@@ -6,33 +6,49 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Un registro cada 30 s: con señal, una posición y no un latido. */
+/** Timer de generación: un registro cada 30 s, ni antes ni después. */
 class RecordPolicyTest {
-    private fun save(moving: Boolean = false, elapsed: Long, sampling: Long = 25_000L, heartbeat: Boolean = false) =
-        RecordPolicy.shouldSave(moving, elapsed, sampling, heartbeat)
+    @Test fun neverBeforeThirtySeconds() {
+        assertFalse(RecordPolicy.isDue(0))
+        assertFalse(RecordPolicy.isDue(29_999, samplingMs = 25_000))
+        assertTrue(RecordPolicy.isDue(30_000))
+    }
 
-    @Test fun movingAlwaysSaves() = assertTrue(save(moving = true, elapsed = 0))
+    /** Dormido no hay ciclo: se usa el fix que cae más cerca de los 30 s. */
+    @Test fun dozingUsesTheNearestFix() {
+        fun due(elapsedMs: Long, samplingMs: Long) = RecordPolicy.isDue(elapsedMs, samplingMs, dozing = true)
+        // Camión: un fix cada 25 s.
+        assertFalse(due(1_000, 25_000))
+        assertTrue(due(25_000, 25_000))
+        // Custodia: cada 15 s. Con el primero sería un registro cada 15 s.
+        assertFalse(due(15_000, 15_000))
+        assertTrue(due(29_900, 15_000))
+    }
 
-    @Test fun firstFixAfterAHeartbeatIsSaved() = assertTrue(save(elapsed = 1_000L, heartbeat = true))
+    /** El servidor guarda uno solo por segundo: dos posiciones nunca llevan la misma hora. */
+    @Test fun twoRecordsNeverShareTheSecond() {
+        assertEquals(1_001L, RecordPolicy.uniqueEpoch(1_000, lastEpoch = 1_000))
+        assertEquals(1_002L, RecordPolicy.uniqueEpoch(1_000, lastEpoch = 1_001))
+        assertEquals(1_030L, RecordPolicy.uniqueEpoch(1_030, lastEpoch = 1_000))
+        // El reloj se corrigió hacia atrás: vale la hora nueva.
+        assertEquals(500L, RecordPolicy.uniqueEpoch(500, lastEpoch = 1_000))
+    }
 
-    @Test fun stillSkipsAFixTooClose() = assertFalse(save(elapsed = 1_000L))
+    /** Las demoras de cada registro no se acumulan: 100 registros en 50 minutos justos. */
+    @Test fun smallDelaysDoNotDrift() {
+        var start = 0L
+        repeat(100) { i -> start = RecordPolicy.nextStart(start, start + 30_000 + i % 5 * 300L) }
+        assertEquals(3_000_000L, start)
+    }
 
-    /** Quieto con señal nunca se llega a los 30 s sin guardar una posición. */
-    @Test fun stillWithSignalNeverNeedsAHeartbeat() {
-        for (sampling in listOf(5_000L, 15_000L, OperationalConfig().intervalIdleMs)) {
-            var last = 0L
-            var now = 0L
-            repeat(200) { i ->
-                // Entrega con el atraso habitual de Fused.
-                now += sampling + (i % 4) * 700L
-                assertTrue("muestreo $sampling", now - last <= OperationalConfig.RECORD_INTERVAL_MS)
-                if (save(elapsed = now - last, sampling = sampling)) last = now
-            }
-        }
+    /** Muy tarde, o antes de tiempo (una posición urgente): la cuenta arranca de nuevo. */
+    @Test fun otherwiseTheCountRestarts() {
+        assertEquals(95_000L, RecordPolicy.nextStart(0, 95_000))
+        assertEquals(12_000L, RecordPolicy.nextStart(0, 12_000))
     }
 
     @Test fun alarmPace() {
-        assertEquals(30_000L, RecordPolicy.alarmIntervalMs(quotaApplies = false, canBeExact = false))
+        assertEquals(OperationalConfig.RECORD_INTERVAL_MS, RecordPolicy.alarmIntervalMs(quotaApplies = false, canBeExact = false))
         assertEquals(60_000L, RecordPolicy.alarmIntervalMs(quotaApplies = true, canBeExact = true))
         assertEquals(540_000L, RecordPolicy.alarmIntervalMs(quotaApplies = true, canBeExact = false))
     }

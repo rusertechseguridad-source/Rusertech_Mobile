@@ -49,6 +49,21 @@ class EventRepository @Inject constructor(
     private var hasAwaitingFix: Boolean? = null
 
     /**
+     * Hay un SOS que salió sin la posición actual: la primera que llegue se
+     * registra en el acto, sin esperar al timer de 30 s. null = desconocido
+     * (proceso recién iniciado).
+     */
+    @Volatile
+    private var sosNeedsPosition: Boolean? = null
+
+    /** Ver [sosNeedsPosition]; se da por cumplido con [onPositionRecorded]. */
+    suspend fun sosNeedsPosition(): Boolean =
+        sosNeedsPosition ?: (dao.sosWithoutPosition() != null).also { sosNeedsPosition = it }
+
+    /** Se registró una posición real para el servidor. */
+    fun onPositionRecorded() { sosNeedsPosition = false }
+
+    /**
      * Persiste un evento MOB_ y lo despacha.
      *
      * [tripId] no tiene valor por defecto a propósito: cada llamada declara
@@ -133,13 +148,16 @@ class EventRepository @Inject constructor(
             batteryPct = BatteryUtil.getLevel(context)
         )
         if (position == SavedPosition.NONE) hasAwaitingFix = true
+        if (type == EventType.SOS && position != SavedPosition.CURRENT) sosNeedsPosition = true
+        // El evento ya es un registro: la cuenta de 30 s vuelve a empezar.
+        if (entity.queueId != null) TrackingService.onEventRecorded()
         onSaved?.invoke(position)
         if (identity.deviceActivated) {
             // P-13: se agenda ANTES del envío. Si el proceso muere con el
             // envío colgado (mala señal), el evento sale igual apenas haya
             // red. Si el envío sale, el trabajo no encuentra nada pendiente.
             val urgent = type == EventType.SOS
-            SyncScheduler.enqueueSyncNow(context, urgent = urgent)
+            SyncScheduler.enqueueSyncNow(context, urgent = urgent, delayMs = if (urgent) 0L else BACKUP_SYNC_DELAY_MS)
             // El SOS sale primero y solo; el resto de la cola va después, en
             // segundo plano, sin frenar a quien creó el evento.
             val queueId = entity.queueId
@@ -240,6 +258,9 @@ class EventRepository @Inject constructor(
     }
 
     companion object {
+        /** Respaldo de un evento común: corre después del timer de despacho. */
+        private const val BACKUP_SYNC_DELAY_MS = 10_000L
+
         /** P-34: antigüedad a partir de la cual un evento sin enviar se considera trabado. */
         const val UNSENT_STUCK_MS = 3 * 60_000L
 

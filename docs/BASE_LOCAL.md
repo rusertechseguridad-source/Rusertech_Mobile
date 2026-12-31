@@ -1,13 +1,13 @@
 # Tablas de la app (base local del teléfono)
 
 SQLite, archivo `rusertech_db` en el almacenamiento privado de la app (solo la
-app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
+app lo lee). Versión 10 del esquema, app 1.3.1, 31/12/2026.
 
 | Tabla | Para qué | Columnas | Cuándo se borra |
 |---|---|---|---|
 | `events` | Cola de envío: lo que falta mandar a `/ingest` | 11 | Cada fila, con su 200 |
 | `config` | Claves del teléfono, cifradas | 2 | Al dar de baja el teléfono (menos `queueOwner`) |
-| `pending_locations` | Posiciones: mapa y métricas | 18 | Lo enviado, al cerrar el recorrido o a las 24 h |
+| `pending_locations` | Recorrido: mapa y métricas | 18 | Lo enviado, al cerrar el recorrido o a las 24 h |
 | `tracking_events` | Eventos: historial | 15 | Ídem |
 | `pending_attachments` | Fotos de carga: historial | 14 | Ídem |
 | `held_events` | Lo que quedó sin enviar de otro cliente | 12 | Cuando el teléfono vuelve a ese cliente y pasa a `events` |
@@ -16,6 +16,10 @@ app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
   internas: el servidor no las conoce.
 - **Al terminar el viaje** se borra lo ya enviado de las tres internas. `events`
   no espera al viaje: cada fila se borra con su propio 200.
+- En marcha, el recorrido guarda un punto cada 5 s solo para el teléfono; a
+  `events` va un registro cada 30 s.
+- La versión 10 no cambia ninguna tabla: pasa lo que falta enviar a los números
+  de `eventID` nuevos.
 - Cada registro se guarda a la vez en `events` y en su tabla interna, en una
   sola transacción. **Lo que falta enviar no se borra nunca.**
 - "Oblig." = la columna no puede quedar vacía. "Clave" = identifica la fila.
@@ -31,49 +35,50 @@ app lo lee). Versión 9 del esquema, app 1.3.0, 27/12/2026.
 | `posAge` | entero | no | Segundos desde la última posición, 0 a 255. 0 = posición nueva; 255 = 255 s o más, o nunca hubo. Vacío solo en filas que venían de la versión 7 | `posAge` |
 | `lat` | real | no | Latitud, 5 decimales. Vacía si no había ninguna posición | `lat` |
 | `lon` | real | no | Longitud, ídem | `lon` |
-| `speed` | entero | no | km/h. Vacía en latidos y fotos | `speed` |
-| `course` | entero | no | Rumbo en grados, 0 a 359. Vacío en latidos y fotos | `course` |
+| `speed` | entero | no | km/h. Vacía en fotos y sin una posición nueva o si el GPS no la midió | `speed` |
+| `course` | entero | no | Rumbo en grados, 0 a 359. Vacío en fotos y sin una posición nueva. No se manda si `speed` es 0 | `course` |
 | `bat` | entero | no | Batería en negativo, 0 a -100 | `bat` |
 | `message` | texto | no | Detalle y nota del evento o de la foto | `message` |
 | `photo` | BLOB | no | JPEG crudo (hasta ~500 KB), solo en fotos | `photo` (en base64) |
 
 El `assetID` no está en la fila: se agrega al enviar, desde `config`.
 
-Nunca pasan más de 30 s sin una fila nueva mientras se hace el seguimiento,
-haya o no GPS. Con el teléfono dormido por Android puede estirarse a 1 minuto
+Hay una fila de posición cada 30 s mientras se hace el seguimiento, haya o no
+GPS; un evento reinicia la cuenta. Con el teléfono dormido por Android puede estirarse a 1 minuto
 o, sin el permiso de alarmas exactas, a unos 9.
 
 ### Valores de `eventID`
 
 | `eventID` | Qué es | `type` en la tabla interna |
 |---|---|---|
-| 0 | Posición GPS nueva | (`pending_locations`, `isHeartbeat` = 0) |
-| 1 | SOS | `MOB_SOS` |
-| 2 | Solicitud de contacto | `MOB_COMM` |
-| 3 | Checkpoint | `MOB_CHKPT` |
-| 4 | Incidente | `MOB_INCIDENT` |
-| 5 | Parada no declarada | `MOB_STOP` |
-| 6 | Parada autorizada | `MOB_STOP_AUTH` |
-| 7 | Parada sanitaria | `MOB_STOP_SANIT` |
-| 8 | Destino intermedio | `MOB_WAYPOINT` |
-| 9 | Reanudación | `MOB_RESUME` |
-| 10 | Batería baja | `MOB_LOWBAT` |
-| 11 | Latido: sigue activo, sin posición nueva. Repite la última conocida | (`pending_locations`, `isHeartbeat` = 1) |
-| 12 a 15 | Reservados para custodia | — |
-| 16 | Foto: inicio de carga | `CARGO_START` |
-| 17 | Foto: entrega | `CARGO_END` |
-| 18 | Foto: incidente | `INCIDENT` |
-| 19 | Foto: otra | `OTHER` |
+| 1 | Posición. Sin GPS nuevo repite la última conocida, con su `posAge` | (`pending_locations`) |
+| 2 | SOS (pánico) | `MOB_SOS` |
+| 102 | Solicitud de contacto | `MOB_COMM` |
+| 103 | Checkpoint | `MOB_CHKPT` |
+| 104 | Incidente | `MOB_INCIDENT` |
+| 105 | Parada no declarada | `MOB_STOP` |
+| 106 | Parada autorizada | `MOB_STOP_AUTH` |
+| 107 | Parada sanitaria | `MOB_STOP_SANIT` |
+| 108 | Destino intermedio | `MOB_WAYPOINT` |
+| 109 | Reanudación | `MOB_RESUME` |
+| 110 | Batería baja del teléfono | `MOB_LOWBAT` |
+| 112 a 115 | Reservados para custodia | — |
+| 116 | Foto: inicio de carga | `CARGO_START` |
+| 117 | Foto: entrega | `CARGO_END` |
+| 118 | Foto: incidente | `INCIDENT` |
+| 119 | Foto: otra | `OTHER` |
+
+Del 1 al 28, tabla CERSAT; lo propio, desde el 100 (`util/Evento.kt`).
 
 ### Ejemplo (datos inventados)
 
 | `id` | `epoch` | `eventID` | `posAge` | `lat` | `lon` | `speed` | `course` | `bat` | `message` | `photo` |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 101 | 1798300800 | 0 | 0 | -34.60372 | -58.38159 | 62 | 184 | -80 | | |
-| 102 | 1798300830 | 11 | 30 | -34.60372 | -58.38159 | | | -80 | | |
-| 103 | 1798300841 | 1 | 41 | -34.60372 | -58.38159 | 62 | 184 | -79 | | |
-| 104 | 1798300900 | 16 | 12 | -34.60401 | -58.38160 | | | -79 | Precinto colocado | (JPEG) |
-| 105 | 1798300930 | 11 | 255 | | | | | -79 | | |
+| 101 | 1798300800 | 1 | 0 | -34.60372 | -58.38159 | 62 | 184 | -80 | | |
+| 102 | 1798300830 | 1 | 30 | -34.60372 | -58.38159 | | | -80 | | |
+| 103 | 1798300841 | 2 | 41 | -34.60372 | -58.38159 | 62 | 184 | -79 | | |
+| 104 | 1798300900 | 116 | 12 | -34.60401 | -58.38160 | | | -79 | Precinto colocado | (JPEG) |
+| 105 | 1798300930 | 1 | 255 | | | | | -79 | | |
 
 ## 2. `config` — claves del teléfono
 
@@ -99,25 +104,25 @@ Las horas de las tres tablas internas son **milisegundos** UTC.
 | `latitude` | real | sí | Latitud del GPS, sin redondear |
 | `longitude` | real | sí | Longitud del GPS, sin redondear |
 | `accuracy` | real | sí | Precisión, en metros |
-| `speed` | real | sí | Velocidad en **m/s** (se manda en km/h) |
+| `speed` | real | sí | Velocidad en **m/s** (se manda en km/h); -1 = el GPS no la midió, no se manda |
 | `heading` | real | sí | Rumbo en grados (se manda como `course`) |
 | `altitude` | real | sí | Altura en metros (no se manda) |
 | `battery` | entero | sí | Batería en % (se manda en negativo). Fuera de 0 a 100 = no se conoce |
-| `timestamp` | entero | sí | Hora del GPS. En un latido, la hora en que se emitió |
-| `tripId` | texto | no | Viaje de la API anterior |
-| `isSynced` | 0/1 | sí | 1 = el servidor respondió 200 |
-| `isHeartbeat` | 0/1 | sí | 1 = latido, con la última posición conocida |
-| `fixAgeSeconds` | entero | no | Solo en latidos: antigüedad de la posición que repite |
+| `timestamp` | entero | sí | Hora del GPS. Sin una posición nueva, la hora en que se generó |
+| `tripId` | texto | no | `tripID` del viaje abierto; vacío en seguimiento libre |
+| `isSynced` | 0/1 | sí | 1 = el servidor respondió 200, o el punto no se envía |
+| `isHeartbeat` | 0/1 | sí | 1 = sin una posición nueva: repite la última |
+| `fixAgeSeconds` | entero | no | Antigüedad de la posición al generar el registro. Vacío en los puntos que no se envían |
 | `plate` | texto | no | Patente al guardar |
 | `authorizationId` | texto | no | Recorrido (viaje o libre) al que pertenece |
 | `documentId` | texto | no | DNI (o id) del conductor al guardar |
 | `driverState` | texto | no | `en_route`, `stopped_waypoint`, `stopped_authorized` o `stopped_sanitary` |
-| `queueId` | entero | no | `id` de su fila en `events`. Al confirmarse el envío esa fila se borra y este número queda sin uso |
+| `queueId` | entero | no | `id` de su fila en `events`. Al confirmarse el envío esa fila se borra y este número queda sin uso. Vacío = punto que no se envía |
 
 Índices: `isSynced` + `timestamp`; `timestamp`; `queueId`.
 
 La última fila se conserva siempre: da la posición de los eventos sin GPS. Un
-latido sin ninguna posición conocida va solo a `events`.
+registro sin ninguna posición conocida va solo a `events`.
 
 ## 4. `tracking_events` — eventos
 
@@ -130,7 +135,7 @@ latido sin ninguna posición conocida va solo a `events`.
 | `timestamp` | entero | sí | Cuándo ocurrió |
 | `notes` | texto | sí | Nota del conductor (puede ser texto vacío). Va en `events.message` |
 | `metadataJson` | texto | sí | Detalle en JSON (`{}` si no hay). A `events.message` pasa la categoría, el lugar o la referencia |
-| `tripId` | texto | no | Viaje de la API anterior |
+| `tripId` | texto | no | `tripID` del viaje abierto; vacío en seguimiento libre |
 | `isSynced` | 0/1 | sí | 1 = el servidor respondió 200 |
 | `awaitingFix` | 0/1 | sí | 1 = sin ninguna posición; sale igual, sin `lat`/`lon` |
 | `plate` | texto | no | Patente al guardar |
@@ -156,7 +161,7 @@ conserva hasta mandar una posición, como mucho 24 h.
 | `latitude` | real | sí | Dónde se guardó. 0 y 0 = sin posición, no se manda |
 | `longitude` | real | sí | Ídem |
 | `timestamp` | entero | sí | Cuándo se tocó "Enviar" |
-| `tripId` | texto | no | Viaje de la API anterior |
+| `tripId` | texto | no | `tripID` del viaje abierto; vacío en seguimiento libre |
 | `isUploaded` | 0/1 | sí | 1 = el servidor respondió 200 |
 | `remoteUrl` | texto | no | Dirección de la foto en la API anterior. Vacía con el servidor propio |
 | `plate` | texto | no | Patente al guardar |

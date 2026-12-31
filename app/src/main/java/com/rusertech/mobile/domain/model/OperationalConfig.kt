@@ -17,7 +17,7 @@ data class OperationalConfig(
     val intervalMovingSeconds: Int = 5,
     /** Intervalo de muestreo GPS detenido. */
     val intervalIdleSeconds: Int = 25,
-    /** Desplazamiento mínimo para persistir un punto. */
+    /** Desplazamiento mínimo para guardar un punto del recorrido en el teléfono. */
     val minDisplacementMeters: Float = 10f,
     /** Precisión máxima aceptada de un fix; peores se descartan. */
     val maxAccuracyMeters: Float = 50f,
@@ -31,15 +31,15 @@ data class OperationalConfig(
 
     companion object {
         /**
-         * Con el seguimiento activo nunca pasa más de esto sin un registro,
-         * haya o no GPS (Gustavo y Matías, 26/12/2026). No es configurable.
+         * Timer de generación (TGEN): con el seguimiento activo sale un
+         * registro cada 30 s, ni antes ni después, haya o no GPS (Gustavo y
+         * Matías, 26 y 31/12/2026). No es configurable.
          */
         const val RECORD_INTERVAL_MS = 30_000L
 
         /**
          * Tope del muestreo GPS: un poco menos que [RECORD_INTERVAL_MS], para
-         * que con señal el registro de los 30 s sea una posición y no un
-         * latido.
+         * que con señal el registro de los 30 s lleve siempre un fix nuevo.
          */
         const val MAX_SAMPLING_MS = 25_000L
 

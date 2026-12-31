@@ -15,6 +15,7 @@ import com.rusertech.mobile.data.repository.TripRepository
 import com.rusertech.mobile.data.repository.UserRepository
 import com.rusertech.mobile.domain.model.DriverState
 import com.rusertech.mobile.service.TrackingService
+import com.rusertech.mobile.util.Countdown
 import com.rusertech.mobile.util.NetworkUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -117,6 +118,17 @@ class TrackingViewModel @Inject constructor(
 
     fun dismissRebootCut() {
         viewModelScope.launch { prefs.setRebootCut(null) }
+    }
+
+    /** Segundos para el próximo registro (TGEN); null sin seguimiento. */
+    fun recordCountdown(): Int? = TrackingService.nextRecordAt.value
+        ?.let { Countdown.secondsLeft(it, android.os.SystemClock.elapsedRealtime()) }
+
+    /** Segundos para el próximo despacho (TDESP); null sin seguimiento. */
+    fun dispatchCountdown(): Int? {
+        if (TrackingService.nextRecordAt.value == null) return null
+        val now = android.os.SystemClock.elapsedRealtime()
+        return Countdown.secondsLeft(locationRepository.nextDispatchAt(now), now)
     }
 
     /** Segundos desde la última posición recibida; null si no hubo. */

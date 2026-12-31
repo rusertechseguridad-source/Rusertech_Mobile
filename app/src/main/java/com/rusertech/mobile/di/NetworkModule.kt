@@ -24,8 +24,15 @@ object NetworkModule {
     // servidor propio no acepta `"bat": null`).
     fun provideJson(): Json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
+    /**
+     * Un solo cliente para todo el servidor: los pedidos reutilizan la misma
+     * conexión (OkHttp la conserva hasta 5 minutos sin uso y se envía cada
+     * 30 s). Una nueva cuesta varios KB de TLS; se abre solo si el servidor o
+     * la red cortaron la anterior.
+     */
     @Provides @Singleton
     fun provideOkHttp(authInterceptor: AuthInterceptor): OkHttpClient = OkHttpClient.Builder()
+        .dropConnectionsAfterSleep()
         .connectTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS).retryOnConnectionFailure(true)
         .addInterceptor(authInterceptor)  // Detecta 401/403 → AuthEventBus (Sección 10.1)
@@ -35,6 +42,14 @@ object NetworkModule {
             // esto la credencial real del tenant queda en logcat de cualquier
             // teléfono con una build debug.
             if (BuildConfig.DEBUG) {
+                // Conexiones abiertas desde que arrancó la app: si sube con cada
+                // envío, el servidor las está cortando.
+                val opened = java.util.concurrent.atomic.AtomicInteger()
+                eventListener(object : okhttp3.EventListener() {
+                    override fun connectStart(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+                        android.util.Log.d("IngestSender", "Conexión nueva nº ${opened.incrementAndGet()}")
+                    }
+                })
                 addInterceptor(HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.HEADERS
                     redactHeader("X-Hub-Api-Key")
@@ -54,6 +69,27 @@ object NetworkModule {
                 }
             }
         }.build()
+
+    /**
+     * Con el teléfono dormido se detiene el reloj con el que OkHttp cuenta esos
+     * minutos: una conexión que la red ya descartó parece recién usada y el
+     * envío queda esperando. Tras [IDLE_CONNECTION_MS] reales sin uso se cierra.
+     */
+    private fun OkHttpClient.Builder.dropConnectionsAfterSleep(): OkHttpClient.Builder {
+        val pool = okhttp3.ConnectionPool()
+        val lastUse = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
+        return connectionPool(pool).addInterceptor { chain ->
+            // Solo cierra las que están libres: no corta una foto en curso.
+            if (android.os.SystemClock.elapsedRealtime() - lastUse.get() > IDLE_CONNECTION_MS) pool.evictAll()
+            try {
+                chain.proceed(chain.request())
+            } finally {
+                lastUse.set(android.os.SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
+    private const val IDLE_CONNECTION_MS = 5 * 60_000L
 
     @Provides @Singleton
     fun provideRetrofit(client: OkHttpClient, json: Json): Retrofit = Retrofit.Builder()

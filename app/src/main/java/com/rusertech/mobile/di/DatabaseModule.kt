@@ -5,7 +5,6 @@ import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.rusertech.mobile.data.local.db.*
-import com.rusertech.mobile.data.remote.api.IngestMapper
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -56,6 +55,15 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
 }
 
 /**
+ * Números de evento que usaba la versión 8 de la base. Quedan fijos acá: los
+ * actuales ([com.rusertech.mobile.util.Evento]) los pone [MIGRATION_9_10].
+ */
+private val EVENT_IDS_V8 = mapOf(
+    "MOB_SOS" to 1, "MOB_COMM" to 2, "MOB_CHKPT" to 3, "MOB_INCIDENT" to 4, "MOB_STOP" to 5,
+    "MOB_STOP_AUTH" to 6, "MOB_STOP_SANIT" to 7, "MOB_WAYPOINT" to 8, "MOB_RESUME" to 9, "MOB_LOWBAT" to 10
+)
+
+/**
  * Tablas `events` y `config`. Todo lo que estaba sin enviar pasa a `events`,
  * ya con el formato de envío; no se borra ninguna fila. Las fotos quedan en su
  * archivo: las pasa a la cola el primer ciclo de envío
@@ -90,7 +98,7 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
                 "FROM pending_locations WHERE queueId IS NOT NULL"
         )
         val offset = database.query("SELECT IFNULL(MAX(id), 0) FROM pending_locations").use { it.moveToFirst(); it.getLong(0) }
-        val eventId = IngestMapper.EVENT_IDS.entries
+        val eventId = EVENT_IDS_V8.entries
             .joinToString(" ", "CASE type ", " END") { "WHEN '${it.key}' THEN ${it.value}" }
         database.execSQL("UPDATE tracking_events SET queueId = id + $offset WHERE isSynced = 0 AND $eventId IS NOT NULL")
         database.execSQL(
@@ -114,12 +122,29 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
+/**
+ * Numeración CERSAT: lo que estaba en la cola con los números anteriores pasa a
+ * los nuevos. Posición (0) y latido (11) → 1; SOS (1) → 2; el resto, al bloque
+ * propio (103 checkpoint, 105 parada, 116 a 119 fotos...). Un solo CASE: ningún
+ * registro se convierte dos veces.
+ */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        for (table in listOf("events", "held_events")) {
+            database.execSQL(
+                "UPDATE $table SET eventID = CASE WHEN eventID IN (0, 11) THEN 1 WHEN eventID = 1 THEN 2 " +
+                    "WHEN eventID BETWEEN 2 AND 19 THEN eventID + 100 ELSE eventID END"
+            )
+        }
+    }
+}
+
 @Module @InstallIn(SingletonComponent::class)
 object DatabaseModule {
     @Provides @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "rusertech_db")
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
             .build()
 
     @Provides fun provideLocationDao(db: AppDatabase): LocationDao = db.locationDao()

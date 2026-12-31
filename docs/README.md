@@ -1,6 +1,6 @@
 # Documentación — Rusertech Mobile
 
-## Servidor propio (app 1.3.0) — `servidor_propio/`
+## Servidor propio (app 1.3.x) — `servidor_propio/`
 
 Contrato con `https://gps.rusertech.com:20779/` (Matías). Solo los métodos
 que ya responden en producción. **La fuente de verdad es

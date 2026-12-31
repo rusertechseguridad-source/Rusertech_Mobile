@@ -1,4 +1,4 @@
-# Perfiles del conductor (app 1.3.0)
+# Perfiles del conductor (app 1.3.x)
 
 Aceptados por Gustavo el 08/12/2026. El perfil lo carga el operador en la
 base y llega en `/auth` (`perfil`). El conductor no lo elige ni lo ve. Sin
@@ -12,7 +12,7 @@ el campo, la app usa **camión**.
 
 Notas:
 
-- **Un registro cada 30 s como mucho**, en los dos perfiles, haya o no GPS.
+- **Un registro cada 30 s**, en los dos perfiles, haya o no GPS.
   Con el teléfono quieto y la pantalla apagada (Doze), Android limita las
   alarmas: puede estirarse a 1 minuto o, sin el permiso de alarmas exactas
   (o hasta Android 11), a unos 9.

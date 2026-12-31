@@ -108,7 +108,7 @@ class MapViewModel @Inject constructor(
             val cleared = prefs.trailClearedAt.first()
             val base = trip?.startedAt ?: (System.currentTimeMillis() - 12 * 3_600_000L)
             val since = maxOf(base, cleared)
-            // Detenido sin GPS hay un latido cada 30 s en el mismo lugar: de
+            // Detenido sin GPS hay un registro cada 30 s con la misma posición: de
             // cada tramo quedan el primero y el último.
             val rows = locationDao.getTrackSince(since)
             fun same(a: LocationEntity?, b: LocationEntity?) = a != null && b != null && a.isHeartbeat && b.isHeartbeat &&
@@ -119,7 +119,7 @@ class MapViewModel @Inject constructor(
                     TrailPoint(
                         point = GeoPoint(it.latitude, it.longitude),
                         timestamp = it.timestamp,
-                        speedKmh = it.speed * 3.6f,
+                        speedKmh = if (it.speed >= 0f) it.speed * 3.6f else null,
                         accuracyM = it.accuracy,
                         isHeartbeat = it.isHeartbeat
                     )

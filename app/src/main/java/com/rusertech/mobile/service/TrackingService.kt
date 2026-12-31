@@ -58,7 +58,7 @@ class TrackingService : Service() {
     private var collectJob: Job? = null
     private var authWatchJob: Job? = null
     private var authorizationWatchJob: Job? = null
-    private var presenceJob: Job? = null
+    private var recordJob: Job? = null
     @Volatile private var stopping = false
     private var lastBatteryAlert = 0L
     // Configuración operativa vigente: snapshot tomado al INICIAR el tracking
@@ -101,16 +101,27 @@ class TrackingService : Service() {
     // OS; ahora los puntos quietos SÍ llegan para la lógica de paradas, pero
     // no se persiste cada uno).
     private var lastSaved: Location? = null
+    /** Fila del recorrido donde quedó [lastSaved]. */
+    private var lastSavedId: Long? = null
+    /** Fix del último registro para el servidor: si no hay otro, el siguiente repite posición. */
+    private var lastRecordedFixNs = 0L
     /**
-     * Instante del último registro (posición o latido), con el reloj
-     * monotónico: cambiar la hora del teléfono no puede cortar los registros.
+     * Inicio de la cuenta regresiva de 30 s (timer de generación, TGEN), con el
+     * reloj monotónico: cambiar la hora del teléfono no puede cortar los
+     * registros. Vuelve a empezar con cada registro y con cada evento.
      */
-    @Volatile private var lastSavedAt = 0L
-    /** El último registro fue un latido: el próximo fix se guarda siempre. */
-    @Volatile private var lastWasHeartbeat = false
+    @Volatile private var recordTimerStart = 0L
+    /** Segundo del último registro ([RecordPolicy.uniqueEpoch]). */
+    private var lastRecordEpoch = 0L
+    /** El último registro repitió una posición vieja o salió sin ninguna. */
+    private var lastRecordWithoutFix = false
+    /** Desde dónde se mide el próximo tramo de la distancia recorrida. */
+    private var distanceAnchor: Location? = null
+    /** Recién iniciado: la primera posición se registra sin esperar los 30 s. */
+    @Volatile private var firstRecordPending = false
     /**
      * Un registro a la vez: la posición nueva, la alarma y el control con el
-     * teléfono despierto miran y corren [lastSavedAt] sin pisarse.
+     * teléfono despierto miran y corren [recordTimerStart] sin pisarse.
      */
     private val recordMutex = Mutex()
 
@@ -119,8 +130,8 @@ class TrackingService : Service() {
         const val ACTION_STOP = "com.rusertech.mobile.ACTION_STOP"
         private const val HEARTBEAT_REQUEST_CODE = 2
         private const val WAKELOCK_MS = 30_000L
-        /** Espera mínima entre dos controles del reloj de registros. */
-        private const val PRESENCE_MIN_WAIT_MS = 1_000L
+        /** Espera mínima entre dos controles del timer de generación. */
+        private const val TIMER_MIN_WAIT_MS = 50L
         // I5: radio del episodio de parada. 50 m > jitter típico de GPS
         // estacionado (incluso con precisión de 50 m aceptada por el filtro),
         // y un vehículo en marcha lo cruza en segundos aun a paso de hombre.
@@ -158,6 +169,21 @@ class TrackingService : Service() {
             val valid = t > 0 && t <= now + MAX_FIX_AHEAD_MS && now - t <= MAX_FIX_AGE_MS
             return if (valid) t else now
         }
+
+        /**
+         * Hora de un registro que se genera ahora con un fix de hace [ageMs]:
+         * la hora GPS del fix más su antigüedad. Así un reloj del teléfono mal
+         * puesto no corre las horas del recorrido, y `datetime − posAge` es el
+         * instante en que se midió. Sin una hora GPS válida, la del teléfono.
+         */
+        internal fun recordTime(location: Location, ageMs: Long?, now: Long): Long {
+            if (ageMs == null || location.time <= 0) return now
+            // Se valida la hora ya sumada: validar la del fix haría que el mismo
+            // fix pase de inválido a válido al envejecer y la hora salte.
+            val time = location.time + ageMs
+            val valid = time <= now + MAX_FIX_AHEAD_MS && now - time <= MAX_FIX_AGE_MS
+            return if (valid) time else now
+        }
         private const val NOTIFICATION_ID = 1001
         private const val REVOKED_NOTIFICATION_ID = 1002
         private const val CREDENTIAL_WARNING_NOTIFICATION_ID = 1003
@@ -166,6 +192,15 @@ class TrackingService : Service() {
         /** Hora del último registro guardado en esta sesión, con o sin posición (métricas). */
         private val _lastRecordAt = MutableStateFlow<Long?>(null)
         val lastRecordAt: StateFlow<Long?> = _lastRecordAt.asStateFlow()
+        /** Vencimiento del timer de generación (reloj monotónico); null = sin seguimiento. */
+        private val _nextRecordAt = MutableStateFlow<Long?>(null)
+        val nextRecordAt: StateFlow<Long?> = _nextRecordAt.asStateFlow()
+
+        /** Un evento guardado es un registro: la cuenta de 30 s vuelve a empezar. */
+        fun onEventRecorded() {
+            if (_isRunning.value) instance?.restartRecordTimer()
+        }
+
         /**
          * Detenido a propósito en este proceso. La intención se guarda en
          * segundo plano: hasta que se escriba, una alarma rezagada no puede
@@ -179,7 +214,7 @@ class TrackingService : Service() {
         /** true si no hay un seguimiento en marcha ni uno detenido a propósito. */
         fun canResume(): Boolean = !stoppedOnPurpose && instance?.isActiveOrStarting() != true
 
-        /** Alarma del latido: true si la tomó un seguimiento en marcha. */
+        /** Alarma del timer de generación: true si la tomó un seguimiento en marcha. */
         fun deliverHeartbeatAlarm(): Boolean {
             val service = instance ?: return false
             if (!_isRunning.value) return false
@@ -409,16 +444,17 @@ class TrackingService : Service() {
                 // Configuración operativa: del backend (último login) o defaults.
                 config = userPreferences.operationalConfigSnapshot()
                 // Estado limpio de detección por arranque (el objeto Service puede
-                // reutilizarse entre start/stop). lastSavedAt arranca en "ahora":
-                // es la línea base del reloj de silencio del heartbeat.
+                // reutilizarse entre start/stop).
                 vehicleStoppedSince = 0L; stopEventSent = false; wasDeclared = false; movingSince = 0L
-                stopAnchor = null; lastMovementPoint = null; lastSaved = null; lastWasHeartbeat = false
+                stopAnchor = null; lastMovementPoint = null; lastSaved = null; lastSavedId = null; distanceAnchor = null
+                lastRecordWithoutFix = false
+                lastRecordedFixNs = 0L; firstRecordPending = true
                 declaredStopAnchor = null; vehicleWindow.clear(); previousFixVehicleSpeed = false; previousFixElapsedNs = 0L
-                lastSavedAt = SystemClock.elapsedRealtime()
+                startRecordTimer(SystemClock.elapsedRealtime())
                 _sessionDistanceM.value = 0f  // B4: distancia por sesión
                 locationManager.startUpdates(config)
-                scheduleHeartbeatAlarm()
-                startPresenceCheck()
+                scheduleRecordAlarm()
+                startRecordLoop()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -450,7 +486,11 @@ class TrackingService : Service() {
         scheduleSyncWork()
     }
 
-    /** Un fix del GPS: se guarda si corresponde y se miran paradas y avisos. */
+    /**
+     * Un fix del GPS. En movimiento, cada uno queda en el recorrido del
+     * teléfono (mapa, métricas); al servidor va un registro cada 30 s
+     * ([recordIfDue]). Después se miran paradas y avisos.
+     */
     private suspend fun onLocation(location: Location) {
         _lastLocation.value = location
         val id = identity ?: return
@@ -467,49 +507,33 @@ class TrackingService : Service() {
             android.util.Log.e("TrackingService", "No se pudieron completar los eventos sin posición", e)
         }
 
-        // Filtro de persistencia (antes era el filtro de desplazamiento
-        // del OS): se guarda si se movió, si va a velocidad de marcha o
-        // al completarse un intervalo idle sin guardar. Un vehículo
-        // parado genera un punto por intervalo.
-        val now = System.currentTimeMillis()
         val moved = lastSaved?.let { it.distanceTo(location) >= config.minDisplacementMeters } ?: true
         recordMutex.withLock {
             // Fused entrega dos veces el mismo fix al cambiar el
             // intervalo: no es una posición nueva.
             val repeated = lastSaved?.elapsedRealtimeNanos == location.elapsedRealtimeNanos
-            val shouldSave = !repeated && RecordPolicy.shouldSave(
-                moving = moved || (location.hasSpeed() && location.speed >= LocationManager.SPEED_THRESHOLD_MS),
-                elapsedMs = SystemClock.elapsedRealtime() - lastSavedAt,
-                samplingMs = locationManager.intervalMs,
-                afterHeartbeat = lastWasHeartbeat
-            )
-            if (shouldSave) {
-                // B4: acumular distancia entre puntos persistidos consecutivos.
-                lastSaved?.let { prev ->
-                    if (moved) _sessionDistanceM.value += prev.distanceTo(location)
-                }
-                val point = LocationPoint(
-                    latitude = location.latitude, longitude = location.longitude,
-                    accuracy = location.accuracy, speed = location.speed,
-                    heading = if (location.hasBearing()) location.bearing else 0f,
-                    altitude = location.altitude,
-                    battery = BatteryUtil.getLevel(this@TrackingService),
-                    // Hora del fix (GPS), no la del procesamiento: el
-                    // recorrido es evidencia y cada punto lleva el
-                    // instante en que se midió.
-                    timestamp = fixTimestamp(location, now),
-                    tripId = currentTrip?.tripId
-                )
-                locationRepository.saveLocation(id, point)
-                lastSaved = location
-                markRecorded(now, heartbeat = false)
-                // Cada punto persistido corre la alarma del heartbeat:
-                // semántica de reloj de silencio, no de tick ciego.
-                scheduleHeartbeatAlarm()
-                updateNotification(point.speedKmh().toInt())
+            val moving = moved || (location.hasSpeed() && location.speed >= LocationManager.SPEED_THRESHOLD_MS)
+            if (!repeated && moving) {
+                val point = trackPoint(location, currentTrip?.tripId)
+                onPointSaved(location, locationRepository.saveTrackPoint(id, point))
+                updateNotification(point.speedKmh()?.toInt())
             }
         }
+        // El primer registro de la sesión, y el que sigue a un SOS sin la
+        // posición actual, no esperan: el operador tiene que saber dónde está.
+        val current = fixAgeMs(location)?.let { it <= OperationalConfig.RECORD_INTERVAL_MS } == true
+        val power = getSystemService(PowerManager::class.java)
+        // Sin alarmas exactas y con la pantalla apagada, la alarma puede
+        // demorarse: el ritmo lo marcan los fixes, igual que en Doze.
+        val dozing = power.isDeviceIdleMode || (!canBeExact() && !power.isInteractive)
+        val recorded = recordIfDue(id, dozing = dozing) {
+            firstRecordPending || (current && (eventRepository.sosNeedsPosition() || (dozing && lastRecordWithoutFix)))
+        }
+        if (recorded) scheduleRecordAlarm()
+        val timerBefore = recordTimerStart
         checkAutoEvents(location, id, currentTrip?.tripId)
+        // Un evento automático también corrió la cuenta: es otro registro.
+        if (recorded || recordTimerStart != timerBefore) sendIfScreenOff(id)
     }
 
     /**
@@ -712,60 +736,119 @@ class TrackingService : Service() {
         declaredStopAnchor = null
     }
 
-    /** Se guardó un registro: el reloj de silencio vuelve a cero. */
-    private fun markRecorded(nowMs: Long, heartbeat: Boolean) {
-        lastSavedAt = SystemClock.elapsedRealtime()
-        lastWasHeartbeat = heartbeat
-        _lastRecordAt.value = nowMs
+    /** Punto del recorrido a partir de un fix. */
+    private fun trackPoint(location: Location, tripId: String?, ageSeconds: Long? = null) = LocationPoint(
+        latitude = location.latitude, longitude = location.longitude,
+        accuracy = location.accuracy,
+        speed = if (location.hasSpeed()) location.speed else LocationPoint.SPEED_UNKNOWN,
+        heading = if (location.hasBearing()) location.bearing else 0f,
+        altitude = location.altitude,
+        battery = BatteryUtil.getLevel(this),
+        // Hora del fix (GPS), no la del procesamiento: el recorrido es
+        // evidencia y cada punto lleva el instante en que se midió.
+        timestamp = fixTimestamp(location, System.currentTimeMillis()),
+        tripId = tripId,
+        fixAgeSeconds = ageSeconds
+    )
+
+    /** B4: acumula la distancia entre puntos guardados consecutivos. */
+    private fun onPointSaved(location: Location, rowId: Long) {
+        // Un avance menor al mínimo no se suma todavía, pero tampoco se pierde.
+        val distance = distanceAnchor?.distanceTo(location)
+        if (distance == null || distance >= config.minDisplacementMeters) {
+            _sessionDistanceM.value += distance ?: 0f
+            distanceAnchor = location
+        }
+        lastSaved = location
+        lastSavedId = rowId
+    }
+
+    // ------------------------------------------------------------------
+    // Timer de generación (TGEN)
+    // ------------------------------------------------------------------
+
+    /** La cuenta de 30 s corre desde [startMs] (reloj monotónico). */
+    private fun startRecordTimer(startMs: Long) {
+        recordTimerStart = startMs
+        _nextRecordAt.value = startMs + OperationalConfig.RECORD_INTERVAL_MS
+    }
+
+    /** Un evento reinicia la cuenta: el próximo registro sale 30 s después de él. */
+    private fun restartRecordTimer() {
+        startRecordTimer(SystemClock.elapsedRealtime())
+        _lastRecordAt.value = System.currentTimeMillis()
+        scheduleRecordAlarm()
     }
 
     /**
-     * Control del reloj de silencio con el teléfono despierto. La alarma
-     * exacta puede atrasarse (el sistema la limita, o falta el permiso); este
-     * ciclo cubre esos casos y no gasta nada con el procesador dormido.
+     * Cuenta regresiva con el teléfono despierto. La alarma cubre el resto: con
+     * el procesador dormido este ciclo no corre ni gasta.
      */
-    private fun startPresenceCheck() {
-        presenceJob?.cancel()
-        presenceJob = serviceScope.launch {
+    private fun startRecordLoop() {
+        recordJob?.cancel()
+        recordJob = serviceScope.launch {
             while (true) {
-                val wait = lastSavedAt + OperationalConfig.RECORD_INTERVAL_MS - SystemClock.elapsedRealtime()
-                delay(wait.coerceAtLeast(PRESENCE_MIN_WAIT_MS))
+                val wait = recordTimerStart + OperationalConfig.RECORD_INTERVAL_MS - SystemClock.elapsedRealtime()
+                delay(wait.coerceAtLeast(TIMER_MIN_WAIT_MS))
                 try {
-                    identity?.let { if (recordIfSilent(it)) scheduleHeartbeatAlarm() }
+                    identity?.let {
+                        if (recordIfDue(it)) { scheduleRecordAlarm(); sendIfScreenOff(it) }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    android.util.Log.e("TrackingService", "No se pudo guardar el latido", e)
+                    android.util.Log.e("TrackingService", "No se pudo guardar el registro", e)
                     delay(OperationalConfig.RECORD_INTERVAL_MS)
                 }
             }
         }
     }
 
-    /** Guarda un latido si pasaron 30 s sin ningún registro. true si lo guardó. */
-    private suspend fun recordIfSilent(id: UserIdentity): Boolean = recordMutex.withLock {
-        if (SystemClock.elapsedRealtime() - lastSavedAt < OperationalConfig.RECORD_INTERVAL_MS) return@withLock false
-        emitHeartbeat(id)
-        true
+    /**
+     * Con la pantalla apagada el teléfono puede dormirse antes de que venza el
+     * timer de despacho: el envío sale ya, con el procesador retenido lo justo
+     * (`sendNow` tiene su propio tope). Aparte, para no frenar los fixes.
+     */
+    private fun sendIfScreenOff(id: UserIdentity) {
+        if (getSystemService(PowerManager::class.java).isInteractive) return
+        val wl = shortWakeLock("send")
+        serviceScope.launch { locationRepository.sendNow(id) }.invokeOnCompletion { release(wl) }
     }
 
     /**
-     * Heartbeat de presencia: con el tracking activo, nunca más de
-     * [OperationalConfig.RECORD_INTERVAL_MS] (30 s) sin un registro.
+     * Genera un registro si el timer llegó a 0, y lo reinicia. Lo llaman el
+     * ciclo, la alarma y cada fix: el primero que llega lo hace y los demás lo
+     * encuentran hecho. [urgent]: no espera al timer; se evalúa con el turno ya
+     * tomado, porque otro pudo registrar esta misma posición. true si lo generó.
+     */
+    private suspend fun recordIfDue(
+        id: UserIdentity, dozing: Boolean = false, urgent: suspend () -> Boolean = { false }
+    ): Boolean =
+        recordMutex.withLock {
+            val force = urgent()
+            val start = recordTimerStart
+            val elapsed = SystemClock.elapsedRealtime() - start
+            if (!force && !RecordPolicy.isDue(elapsed, locationManager.intervalMs, dozing)) return@withLock false
+            record(id, now = force)
+            // Un evento guardado mientras tanto pudo reiniciar la cuenta: manda el más nuevo.
+            val next = RecordPolicy.nextStart(start, SystemClock.elapsedRealtime())
+            if (next > recordTimerStart) startRecordTimer(next)
+            true
+        }
+
+    /**
+     * Registro de posición para el servidor: con el timer activo sale uno cada
+     * [OperationalConfig.RECORD_INTERVAL_MS] (30 s), haya o no GPS. Lleva la
+     * última posición y su antigüedad (`posAge`). Si no hubo un fix nuevo desde
+     * el registro anterior, va sin velocidad ni rumbo; sin ninguna posición
+     * conocida, sale sin ubicación.
      *
-     * Con fixes fluyendo, el filtro de persistencia ya guarda al menos un
-     * punto por intervalo idle y la alarma se corre antes de disparar. El
-     * heartbeat cubre el caso restante: ningún fix pasa el filtro de
-     * precisión (interior, garaje, cañón urbano) y la plataforma dejaría de
-     * ver al vehículo sin saber si es señal o abandono.
-     *
-     * POR QUÉ AlarmManager y no delay(): delay() no despierta el CPU. Con el
-     * teléfono quieto y la pantalla apagada, Doze suspende el procesador y
+     * POR QUÉ AlarmManager además de delay(): delay() no despierta el CPU. Con
+     * el teléfono quieto y la pantalla apagada, Doze suspende el procesador y
      * el timer queda congelado hasta que el dispositivo despierte por otra
-     * razón — que es exactamente el escenario del heartbeat (conductor
-     * esperando en un depósito). El Foreground Service mantiene vivo el
-     * PROCESO, no impide la suspensión del CPU. setExactAndAllowWhileIdle
-     * despierta el teléfono aun en Doze.
+     * razón (conductor esperando en un depósito). El Foreground Service
+     * mantiene vivo el PROCESO, no impide la suspensión del CPU.
+     * setExactAndAllowWhileIdle despierta el teléfono aun en Doze.
      *
      * Límites conocidos, NO son bugs:
      *  - En Doze el sistema limita las alarmas: hasta Android 11, ~1 cada 9
@@ -780,7 +863,67 @@ class TrackingService : Service() {
      * costa de la batería, y el consumo por hora medido en campo es una de
      * las mejores cualidades del producto.
      */
-    private fun heartbeatPendingIntent(): PendingIntent =
+    private suspend fun record(id: UserIdentity, now: Boolean) {
+        val nowMs = System.currentTimeMillis()
+        val tripId = userPreferences.activeTrip.firstOrNull()?.tripId
+        val source = _lastLocation.value ?: lastSaved
+        if (source != null) {
+            // Antigüedad con el reloj monotónico: no depende de la hora del
+            // teléfono. null (no calculable) sale como posición vieja.
+            val ageMs = fixAgeMs(source)
+            val isNew = source.elapsedRealtimeNanos != lastRecordedFixNs &&
+                ageMs != null && ageMs <= OperationalConfig.RECORD_INTERVAL_MS
+            val epoch = recordTime(source, ageMs, nowMs) / 1000
+            val uniqueEpoch = RecordPolicy.uniqueEpoch(epoch, lastRecordEpoch)
+            val recordTime = uniqueEpoch * 1000
+            // Un segundo más tarde, un segundo más vieja: la medición es la misma.
+            val base = trackPoint(source, tripId, ageMs?.div(1000)?.plus(uniqueEpoch - epoch))
+            lastRecordEpoch = uniqueEpoch
+            if (isNew) {
+                val trackId = lastSavedId.takeIf { lastSaved?.elapsedRealtimeNanos == source.elapsedRealtimeNanos }
+                val rowId = locationRepository.saveLocation(id, base, recordTime, trackId, now)
+                if (trackId == null) {
+                    onPointSaved(source, rowId)
+                    updateNotification(base.speedKmh()?.toInt())
+                }
+                eventRepository.onPositionRecorded()
+            } else {
+                // Sin fix nuevo no hay velocidad ni rumbo medibles.
+                locationRepository.saveLocation(
+                    id, base.copy(speed = 0f, heading = 0f, timestamp = recordTime, isHeartbeat = true), recordTime, now = now
+                )
+            }
+            lastRecordedFixNs = source.elapsedRealtimeNanos
+            lastRecordWithoutFix = !isNew
+        } else {
+            lastRecordWithoutFix = true
+            lastRecordEpoch = nowMs / 1000
+            // El servicio recién arranca sin fix: la última posición de Room.
+            val lastKnown = locationRepository.lastKnownPoint()
+            if (lastKnown == null) {
+                locationRepository.savePresenceWithoutPosition(nowMs)
+            } else {
+                locationRepository.saveLocation(id, LocationPoint(
+                    latitude = lastKnown.latitude, longitude = lastKnown.longitude,
+                    accuracy = lastKnown.accuracy, speed = 0f, heading = 0f,
+                    altitude = lastKnown.altitude,
+                    battery = BatteryUtil.getLevel(this),
+                    timestamp = nowMs,
+                    tripId = tripId,
+                    isHeartbeat = true,
+                    // Desde el fix GPS: la fila puede ser otra repetida. Sin
+                    // dato (antigüedad desconocida, o reloj del teléfono detrás
+                    // de la hora GPS) queda null: nunca 0.
+                    fixAgeSeconds = lastKnown.fixTimeMs()?.let { nowMs - it }?.takeIf { it >= 0 }?.div(1000)
+                ))
+            }
+        }
+        // Con una posición de esta sesión ya registrada, manda el timer.
+        if (source != null) firstRecordPending = false
+        _lastRecordAt.value = nowMs
+    }
+
+    private fun recordAlarmIntent(): PendingIntent =
         PendingIntent.getBroadcast(
             this, HEARTBEAT_REQUEST_CODE,
             // Prioridad de primer plano: la cola común la comparten todas las
@@ -790,31 +933,32 @@ class TrackingService : Service() {
         )
 
     /**
-     * (Re)programa la alarma para el próximo vencimiento del reloj de
-     * silencio. Mismo PendingIntent (mismo requestCode): cada set() PISA la
-     * alarma anterior — se llama después de cada punto persistido y de cada
-     * heartbeat, así la alarma solo dispara tras un intervalo completo SIN
-     * puntos.
+     * (Re)programa la alarma para el próximo vencimiento del timer de
+     * generación. Mismo PendingIntent (mismo requestCode): cada set() PISA la
+     * alarma anterior. Se llama después de cada registro y de cada evento.
      */
-    private fun scheduleHeartbeatAlarm() {
+    private fun scheduleRecordAlarm() {
         if (stopping) return
         val am = getSystemService(AlarmManager::class.java)
         val atLeastS = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val canBeExact = !atLeastS || am.canScheduleExactAlarms()
+        val canBeExact = canBeExact()
         val power = getSystemService(PowerManager::class.java)
         val quotaApplies = atLeastS && power.isDeviceIdleMode && !power.isIgnoringBatteryOptimizations(packageName)
         val interval = RecordPolicy.alarmIntervalMs(quotaApplies, canBeExact)
         val now = SystemClock.elapsedRealtime()
         // Ya vencida (falló el guardado): un intervalo completo desde ahora,
         // para no despertar el teléfono en un bucle.
-        val at = (lastSavedAt + interval).takeIf { it > now } ?: (now + interval)
-        val pi = heartbeatPendingIntent()
+        val at = (recordTimerStart + interval).takeIf { it > now } ?: (now + interval)
+        val pi = recordAlarmIntent()
         if (canBeExact) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
         else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
     }
 
-    private fun cancelHeartbeatAlarm() {
-        getSystemService(AlarmManager::class.java).cancel(heartbeatPendingIntent())
+    private fun canBeExact(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+
+    private fun cancelRecordAlarm() {
+        getSystemService(AlarmManager::class.java).cancel(recordAlarmIntent())
     }
 
     /**
@@ -828,75 +972,25 @@ class TrackingService : Service() {
         val wl = shortWakeLock("heartbeat")
         serviceScope.launch {
             try {
-                recordIfSilent(id)
+                recordIfDue(id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                android.util.Log.e("TrackingService", "Falló el latido", e)
+                android.util.Log.e("TrackingService", "Falló el registro", e)
             } finally {
                 // Siempre queda una próxima alarma, aunque falle el guardado.
-                scheduleHeartbeatAlarm()
+                scheduleRecordAlarm()
             }
-            // Con el teléfono dormido, el envío tiene que terminar antes de
-            // soltar el procesador. También si el latido ya estaba guardado.
-            locationRepository.sendNow(id)
+            // Con la pantalla encendida alcanza el timer de despacho. Si no, el
+            // teléfono puede dormirse al soltar el procesador: el envío tiene
+            // que terminar antes. También si el registro ya estaba guardado.
+            if (getSystemService(PowerManager::class.java).isInteractive) locationRepository.requestSend()
+            else locationRepository.sendNow(id)
         }.invokeOnCompletion {
             // Acá y no en un finally: si el scope se cancela antes de que
             // arranque la corrutina, el finally no llega a correr.
             release(wl)
         }
-    }
-
-    /** Latido con la última posición conocida; sin ninguna, sale sin posición. */
-    private suspend fun emitHeartbeat(id: UserIdentity) {
-        val now = System.currentTimeMillis()
-        val tripId = userPreferences.activeTrip.firstOrNull()?.tripId
-
-        // Fuente: el último fix recibido; si el servicio recién arranca sin
-        // fix, la última posición que quedó en Room.
-        val source = _lastLocation.value ?: lastSaved
-        val point = if (source != null) {
-            LocationPoint(
-                latitude = source.latitude, longitude = source.longitude,
-                accuracy = source.accuracy,
-                // Sin fix nuevo no hay velocidad ni rumbo medibles.
-                speed = 0f, heading = 0f,
-                altitude = source.altitude,
-                battery = BatteryUtil.getLevel(this),
-                // timestamp = ahora: el dedupe del backend trabaja por
-                // timestamp, así el heartbeat nunca colisiona con el punto
-                // original del que toma las coordenadas.
-                timestamp = now,
-                tripId = tripId,
-                isHeartbeat = true,
-                // Antigüedad con el reloj monotónico: no depende de la hora
-                // del teléfono ni de la ventana de 24 h de fixTimestamp.
-                // null (no calculable) sale como posición vieja sin antigüedad.
-                fixAgeSeconds = fixAgeMs(source)?.div(1000)
-            )
-        } else {
-            val lastKnown = locationRepository.lastKnownPoint()
-            if (lastKnown == null) {
-                locationRepository.savePresenceWithoutPosition(now)
-                markRecorded(now, heartbeat = true)
-                return
-            }
-            LocationPoint(
-                latitude = lastKnown.latitude, longitude = lastKnown.longitude,
-                accuracy = lastKnown.accuracy, speed = 0f, heading = 0f,
-                altitude = lastKnown.altitude,
-                battery = BatteryUtil.getLevel(this),
-                timestamp = now,
-                tripId = tripId,
-                isHeartbeat = true,
-                // Desde el fix GPS: la fila puede ser un heartbeat anterior.
-                // Sin dato (heartbeat de antigüedad desconocida, o reloj del
-                // teléfono detrás de la hora GPS) queda null: nunca 0.
-                fixAgeSeconds = lastKnown.fixTimeMs()?.let { now - it }?.takeIf { it >= 0 }?.div(1000)
-            )
-        }
-        locationRepository.saveLocation(id, point)
-        markRecorded(now, heartbeat = true)
     }
 
     private fun stop() {
@@ -906,7 +1000,7 @@ class TrackingService : Service() {
         stopping = true
         stoppedOnPurpose = true
         locationManager.stopUpdates()
-        _isRunning.value = false; _lastLocation.value = null
+        _isRunning.value = false; _lastLocation.value = null; _nextRecordAt.value = null
         // I1 SIN runBlocking. La garantía de I1 es que esta escritura NO
         // muere con serviceScope.cancel() — y la da el scope de APLICACIÓN:
         // no es hijo del serviceScope, la cancelación de abajo no lo toca, y
@@ -926,8 +1020,11 @@ class TrackingService : Service() {
             // el rastro de un turno sobrevive a esas muertes.
             userPreferences.setTrailClearedAt(System.currentTimeMillis())
         }
-        cancelHeartbeatAlarm()
-        collectJob?.cancel(); authWatchJob?.cancel(); authorizationWatchJob?.cancel(); presenceJob?.cancel()
+        cancelRecordAlarm()
+        // Lo último guardado sale sin esperar al timer de despacho: sin el
+        // servicio en primer plano, el sistema puede cerrar la app enseguida.
+        locationRepository.requestSend(now = true)
+        collectJob?.cancel(); authWatchJob?.cancel(); authorizationWatchJob?.cancel(); recordJob?.cancel()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
@@ -936,12 +1033,12 @@ class TrackingService : Service() {
         if (instance === this) instance = null
         locationManager.stopUpdates()
         if (serviceScope.isActive) serviceScope.cancel()
-        // La alarma del heartbeat NO se cancela acá a propósito: onDestroy
+        // La alarma del timer NO se cancela acá a propósito: onDestroy
         // también corre cuando el sistema mata el servicio con el tracking
         // vigente, y en ese caso la alarma pendiente lo retoma
         // (HeartbeatReceiver).
         // stop() —la detención deliberada— sí la cancela.
-        _isRunning.value = false; _lastLocation.value = null
+        _isRunning.value = false; _lastLocation.value = null; _nextRecordAt.value = null
         super.onDestroy()
     }
 
@@ -996,10 +1093,12 @@ class TrackingService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).build()
     }
 
-    private fun updateNotification(speedKmh: Int) {
+    private fun updateNotification(speedKmh: Int?) {
         // Discreta: el texto no cambia, no se vuelve a publicar en cada punto.
         if (discreetNotification) return
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, buildNotification("${getString(R.string.service_notification_text_active)} · $speedKmh km/h"))
+        nm.notify(NOTIFICATION_ID, buildNotification(
+            getString(R.string.service_notification_text_active) + speedKmh?.let { " · $it km/h" }.orEmpty()
+        ))
     }
 }

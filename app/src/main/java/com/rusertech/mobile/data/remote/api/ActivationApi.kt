@@ -40,7 +40,7 @@ data class ApiErrorBody(
     val reason: String? = null,
     val message: String? = null,
     /** Solo en el 409 `open_authorization` del método 14. */
-    val authorization: TripAuthorization? = null
+    val authorization: kotlinx.serialization.json.JsonElement? = null
 )
 
 /** Sin credencial: el AuthInterceptor no agrega el Bearer a estas rutas. */

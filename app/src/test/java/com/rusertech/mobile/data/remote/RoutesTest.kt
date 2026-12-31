@@ -16,11 +16,17 @@ class RoutesTest {
 
     @Test
     fun `las demas rutas llevan Bearer`() {
-        assertFalse(Routes.matches("/code", Routes.NO_CREDENTIAL))
+        assertFalse(Routes.matches("/trip", Routes.NO_CREDENTIAL))
         assertFalse(Routes.matches("/point", Routes.NO_CREDENTIAL))
         assertFalse(Routes.matches("/authorize", Routes.NO_CREDENTIAL))
         assertFalse(Routes.matches("/oauth", Routes.NO_CREDENTIAL))
-        assertFalse(Routes.matches("/trip/auth/end", Routes.NO_CREDENTIAL))
-        assertFalse(Routes.matches("/code/x-auth/close", Routes.NO_CREDENTIAL))
+        assertFalse(Routes.matches("/trip/active", Routes.NO_CREDENTIAL))
+        assertFalse(Routes.matches("/trip/x-auth/close", Routes.NO_CREDENTIAL))
+    }
+
+    /** Un 403 de estas rutas no corta el seguimiento; el de /ingest, sí. */
+    @Test fun tripRoutes() {
+        for (path in listOf("/trip", "/api/trip/", "/trip/active", "/trip/A-1/close")) assertTrue(path, Routes.isTrip(path))
+        for (path in listOf("/ingest", "/auth", "/trips", "/trip/A1")) assertFalse(path, Routes.isTrip(path))
     }
 }

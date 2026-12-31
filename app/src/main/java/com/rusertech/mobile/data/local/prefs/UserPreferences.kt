@@ -509,7 +509,10 @@ class UserPreferences @Inject constructor(
         var closed = false
         context.dataStore.edit { prefs ->
             val id = prefs[Keys.AUTH_ID] ?: return@edit
-            prefs[Keys.PENDING_AUTH_CLOSE] = "$id|$closedAt"
+            // El seguimiento de prueba no existe en el servidor: no hay qué cerrar.
+            if (!id.startsWith(LOCAL_TEST_AUTH_PREFIX)) {
+                prefs[Keys.PENDING_AUTH_CLOSE] = "$id|$closedAt"
+            }
             listOf(
                 Keys.AUTH_ID, Keys.AUTH_PLATE, Keys.AUTH_TYPE, Keys.AUTH_PROFILE, Keys.AUTH_TRIP_ID,
                 Keys.TRIP_ID, Keys.TRIP_ORIGIN, Keys.TRIP_DESTINATION, Keys.TRIP_CARGO,
@@ -527,10 +530,10 @@ class UserPreferences @Inject constructor(
         return parts[0] to (parts.getOrNull(1)?.toLongOrNull() ?: System.currentTimeMillis())
     }
 
-    suspend fun setPendingAuthClose(authorizationId: String?, closedAt: Long = System.currentTimeMillis()) {
+    /** Cierre confirmado. Solo si sigue pendiente el mismo: la respuesta pudo tardar. */
+    suspend fun clearPendingAuthClose(authorizationId: String) {
         context.dataStore.edit {
-            if (authorizationId != null) it[Keys.PENDING_AUTH_CLOSE] = "$authorizationId|$closedAt"
-            else it.remove(Keys.PENDING_AUTH_CLOSE)
+            if (it[Keys.PENDING_AUTH_CLOSE]?.substringBefore('|') == authorizationId) it.remove(Keys.PENDING_AUTH_CLOSE)
         }
     }
 
@@ -845,6 +848,9 @@ data class ActiveTrip(
     val cargoType: String,
     val startedAt: Long
 )
+
+/** Prefijo del seguimiento de prueba (solo APK debug): no existe en el servidor. */
+const val LOCAL_TEST_AUTH_PREFIX = "local-test-"
 
 /** Autorización abierta guardada en el teléfono (método 14 del contrato). */
 data class LocalAuthorization(

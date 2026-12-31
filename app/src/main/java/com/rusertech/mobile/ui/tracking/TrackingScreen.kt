@@ -54,6 +54,9 @@ private const val SOS_FIX_RETRY_MS = 150_000L
 // enviar ya cuenta como trabado.
 private const val UNSENT_CLOCK_TICK_MS = 30_000L
 
+/** Refresco de TGEN y TDESP: varias veces por segundo, para no saltear números. */
+private const val TIMERS_TICK_MS = 250L
+
 // P-34: antigüedad mínima de un evento sin enviar, sin red, para avisar.
 private const val UNSENT_OFFLINE_MIN_MS = 60_000L
 
@@ -72,15 +75,14 @@ fun TrackingScreen(
     onNavigateToAttachments: () -> Unit,  // Sección 29
     onNavigateToMap: () -> Unit,
     onNavigateToMetrics: () -> Unit,
-    onNavigateToCreateTrip: () -> Unit,  // B7: cambiar de modo sin desloguear
     viewModel: TrackingViewModel = hiltViewModel()
 ) {
     val identity by viewModel.userIdentity.collectAsStateWithLifecycle()
-    // 1.2.0: teléfono activado (código por viaje) o identidad 1.1.x.
+    // 1.2.0: teléfono activado (viajes del servidor) o identidad 1.1.x.
     // Sin identidad (credencial dada de baja) también: nada que purgar.
     val deviceMode = identity == null || identity?.deviceActivated == true
     val freeAuthorization by viewModel.freeAuthorization.collectAsStateWithLifecycle()
-    // 1.2.0: sin código abierto no hay seguimiento posible: al ingreso de código.
+    // 1.2.0: sin viaje abierto no hay seguimiento posible: a la bandeja de viajes.
     val authorizationGone = identity?.deviceActivated == true && identity?.authorizationId == null
     LaunchedEffect(authorizationGone) { if (authorizationGone) onTripFinished() }
     val isTracking by viewModel.isTracking.collectAsStateWithLifecycle()
@@ -373,7 +375,7 @@ fun TrackingScreen(
     var tripAutoStartDone by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(activeTrip, isTracking, freeAuthorization) {
         if (tripAutoStartDone) return@LaunchedEffect
-        // 1.2.0: un código de seguimiento libre también arranca solo.
+        // 1.2.0: un seguimiento libre también arranca solo.
         if (activeTrip != null || freeAuthorization) {
             tripAutoStartDone = true
             if (!isTracking) {
@@ -547,9 +549,8 @@ fun TrackingScreen(
             title = { Text("Finalizar seguimiento", color = TextPrimary) },
             text = {
                 Text(
-                    if (deviceMode) "Se cierra el código actual: para volver a hacer seguimiento " +
-                        "vas a necesitar un código nuevo del operador. Lo que falta enviar " +
-                        "se sigue enviando." else
+                    if (deviceMode) "Se cierra este seguimiento. El próximo lo autoriza el operador. " +
+                        "Lo que falta enviar sale solo." else
                     "Se cierra la sesión actual: el recorrido deja de mostrarse " +
                         "en el mapa y el próximo seguimiento arranca limpio. " +
                         "Los datos ya enviados quedan guardados en la plataforma.",
@@ -576,11 +577,11 @@ fun TrackingScreen(
     if (showLogoutDialog) {
         AlertDialog(
             onDismissRequest = { showLogoutDialog = false },
-            title = { Text(if (deviceMode) "Terminar seguimiento" else "Cerrar sesión", color = TextPrimary) },
+            title = { Text(if (deviceMode) "Finalizar seguimiento" else "Cerrar sesión", color = TextPrimary) },
             text = {
                 Text(
-                    if (deviceMode) "Se cierra el código actual y volvés al ingreso de código. " +
-                        "Lo que falta enviar se sigue enviando." else
+                    if (deviceMode) "Se cierra este seguimiento. El próximo lo autoriza el operador. " +
+                        "Lo que falta enviar sale solo." else
                     "Se cerrará la sesión de este dispositivo. Lo que falte enviar " +
                         "queda guardado y se envía cuando actives el teléfono.",
                     color = TextSecondary
@@ -595,7 +596,7 @@ fun TrackingScreen(
                         viewModel.logout()
                         onLogout()
                     }
-                }) { Text(if (deviceMode) "Terminar" else "Cerrar sesión", color = SOSRed) }
+                }) { Text(if (deviceMode) "Finalizar" else "Cerrar sesión", color = SOSRed) }
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutDialog = false }) {
@@ -612,7 +613,7 @@ fun TrackingScreen(
             title = { Text("Finalizar Viaje", color = TextPrimary) },
             text = {
                 Text(
-                    if (deviceMode) "¿Confirmás que finalizás el viaje? Para el próximo vas a necesitar un código nuevo. " +
+                    if (deviceMode) "¿Confirmás que finalizás el viaje? El próximo lo autoriza el operador. " +
                         "Sin señal, el cierre se envía apenas vuelva."
                     else "¿Confirmás que finalizás el viaje? Esta acción no se puede deshacer.",
                     color = TextSecondary
@@ -731,7 +732,7 @@ fun TrackingScreen(
                     // B7: abre la confirmación con texto (antes navegaba directo
                     // SIN ejecutar el logout real — la purga nunca corría).
                     if (activeTrip == null) {
-                        IconButton(onClick = { showLogoutDialog = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, if (deviceMode) "Terminar seguimiento" else "Cerrar sesión", tint = TextSecondary) }
+                        IconButton(onClick = { showLogoutDialog = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, if (deviceMode) "Finalizar seguimiento" else "Cerrar sesión", tint = TextSecondary) }
                     }
                 }
             }
@@ -749,9 +750,14 @@ fun TrackingScreen(
                         Text(trip.tripId, fontSize = 12.sp, color = TextSecondary,
                             fontFamily = FontFamily.Monospace)
                         Spacer(Modifier.height(8.dp))
-                        Text("Origen: ${trip.origin}", fontSize = 13.sp, color = TextPrimary)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Destino: ${trip.destination}", fontSize = 13.sp, color = TextPrimary)
+                        // Recuperado del servidor puede venir sin recorrido.
+                        if (trip.origin.isNotBlank()) {
+                            Text("Origen: ${trip.origin}", fontSize = 13.sp, color = TextPrimary)
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        if (trip.destination.isNotBlank()) {
+                            Text("Destino: ${trip.destination}", fontSize = 13.sp, color = TextPrimary)
+                        }
                         if (trip.cargoType.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
                             Text("Carga: ${trip.cargoType}", fontSize = 12.sp, color = TextSecondary)
@@ -883,6 +889,8 @@ fun TrackingScreen(
                             color = if (pendingCount > 0) WarningAmber else TextMuted
                         )
                     }
+                    // En custodia no: el SOS silencioso reinicia la cuenta y la delataría.
+                    if (!isCustody) TimersRows(viewModel, isOnline)
                 }
             }
         }
@@ -918,18 +926,6 @@ fun TrackingScreen(
                 contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Icon(Icons.Default.Insights, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
                 Text("Métricas & Verificaciones", fontSize = 13.sp, lineHeight = 15.sp, maxLines = 2)
-            }
-        }
-        // B7: cambiar de modo sin desloguear — desde Tracking Libre se
-        // puede generar un viaje directamente (el camino inverso es
-        // Finalizar Viaje, que ya vuelve a la selección de modo).
-        // 1.2.0: el viaje lo define el código del operador; no se cambia de modo acá.
-        if (activeTrip == null && !deviceMode) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onNavigateToCreateTrip, modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, TechGlowCyan.copy(alpha = 0.6f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TechGlowCyan)) {
-                Text("Generar Viaje", fontSize = 13.sp, fontWeight = FontWeight.W600)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1006,7 +1002,7 @@ fun TrackingScreen(
                         accessRevoked -> "Acceso desactivado"
                         activeTrip != null && isTracking -> "Finalizar Viaje"
                         activeTrip != null -> "Reanudar seguimiento"
-                        isTracking -> "Detener Seguimiento Libre"
+                        isTracking -> "Finalizar seguimiento"
                         else -> "Iniciar Seguimiento Libre"
                     },
                     fontSize = 15.sp, fontWeight = FontWeight.W600,
@@ -1046,6 +1042,33 @@ private fun driverStateHint(state: DriverState): String = when (state) {
         Column(Modifier.padding(10.dp)) {
             Text(label, fontSize = 11.sp, color = TextMuted)
             Text(value, fontSize = 14.sp, fontWeight = FontWeight.W500, color = TextPrimary)
+        }
+    }
+}
+
+/**
+ * Timers de control, en chico: TGEN (próximo registro, 30 s) y TDESP (próximo
+ * despacho, 5 s). Llevan su propio reloj para que el resto de la pantalla no
+ * se vuelva a dibujar cada segundo. Sin red no hay próximo envío: "–".
+ */
+@Composable private fun TimersRows(viewModel: TrackingViewModel, isOnline: Boolean) {
+    var seconds by remember { mutableStateOf(viewModel.recordCountdown() to viewModel.dispatchCountdown()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                seconds = viewModel.recordCountdown() to viewModel.dispatchCountdown()
+                kotlinx.coroutines.delay(TIMERS_TICK_MS)
+            }
+        }
+    }
+    for ((label, left) in listOf(
+        stringResource(R.string.timer_record) to seconds.first,
+        stringResource(R.string.timer_dispatch) to seconds.second.takeIf { isOnline }
+    )) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), Arrangement.SpaceBetween) {
+            Text(label, fontSize = 10.sp, color = TextSecondary)
+            Text(left?.let { "$it s" } ?: "–", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = TextSecondary)
         }
     }
 }

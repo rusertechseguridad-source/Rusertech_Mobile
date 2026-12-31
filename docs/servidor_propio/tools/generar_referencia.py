@@ -1,4 +1,4 @@
-"""Genera docs/servidor_propio/referencia_api.html (servidor propio, app 1.3.0).
+"""Genera docs/servidor_propio/referencia_api.html (servidor propio, app 1.3.x).
 
 Copia adaptada de docs/tools/generar_referencia.py del repo de la API: mismo
 formato de documentos, otra carpeta y otro encabezado.

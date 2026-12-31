@@ -104,7 +104,7 @@ class IngestSenderTest {
         point(t0 + 2_000); event("MOB_CHKPT", t0 + 1_000); point(t0)
         assertEquals(3, sender.sendAll())
         assertEquals(1, requests.size)
-        assertEquals(listOf(0, 3, 0), requests[0].map { it.eventID })
+        assertEquals(listOf(1, 103, 1), requests[0].map { it.eventID })
         assertTrue(db.locationDao().getUnsynced().isEmpty())
         assertTrue(db.eventDao().getUnsynced().isEmpty())
     }
@@ -121,7 +121,7 @@ class IngestSenderTest {
 
     @Test fun anInvalidRecordDoesNotBlockTheSos() = runBlocking {
         point(); event()
-        server = { batch -> if (batch.any { it.eventID == 0 }) error(400) else ok(batch.size) }
+        server = { batch -> if (batch.any { it.eventID == 1 }) error(400) else ok(batch.size) }
         try { sender.sendAll(); fail("tenía que avisar los rechazados") } catch (_: IllegalStateException) {}
         assertTrue(db.eventDao().getUnsynced().isEmpty())
         assertEquals(1, db.locationDao().getUnsynced().size)
@@ -147,9 +147,9 @@ class IngestSenderTest {
             requests.clear()
             repeat(60) { point(t0 + it * 100L) }
             event(at = t0 + 30_000L)
-            server = { batch -> if (batch.any { it.eventID == 0 }) error(code) else ok(batch.size) }
+            server = { batch -> if (batch.any { it.eventID == 1 }) error(code) else ok(batch.size) }
             try { sender.sendAll() } catch (_: IllegalStateException) {}
-            assertEquals("con $code", 1, requests[0].single().eventID)
+            assertEquals("con $code", 2, requests[0].single().eventID)
             assertTrue("con $code", db.eventDao().getUnsynced().isEmpty())
         }
     }
@@ -157,7 +157,7 @@ class IngestSenderTest {
     /** Un SOS que el servidor no puede guardar no deja sin salida al resto. */
     @Test fun failingSosDoesNotBlockTheRest() = runBlocking {
         event(); point()
-        server = { batch -> if (batch.any { it.eventID == 1 }) error(500) else ok(batch.size) }
+        server = { batch -> if (batch.any { it.eventID == 2 }) error(500) else ok(batch.size) }
         try { sender.sendAll(); fail("tenía que avisar") } catch (_: IllegalStateException) {}
         assertTrue(db.locationDao().getUnsynced().isEmpty())
         assertEquals("el SOS queda", 1, db.eventDao().getUnsynced().size)
@@ -215,7 +215,7 @@ class IngestSenderTest {
         val arrived = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         server = { batch ->
-            if (batch.singleOrNull()?.eventID == 1) { arrived.complete(Unit); release.await() }
+            if (batch.singleOrNull()?.eventID == 2) { arrived.complete(Unit); release.await() }
             ok(batch.size)
         }
         val urgent = async(Dispatchers.IO) { sender.sendUrgent(sos.queueId!!) }
@@ -224,7 +224,7 @@ class IngestSenderTest {
         release.complete(Unit)
         assertTrue(urgent.await())
         sender.sendAll()
-        assertEquals(1, requests.flatten().count { it.eventID == 1 })
+        assertEquals(1, requests.flatten().count { it.eventID == 2 })
     }
 
     /** El evento leído antes de que el urgente termine no se reenvía después. */
@@ -232,13 +232,13 @@ class IngestSenderTest {
         val sos = event()
         assertTrue(sender.sendUrgent(sos.queueId!!))
         assertTrue("ya entregado", sender.sendUrgent(sos.queueId!!))
-        assertEquals(1, requests.flatten().count { it.eventID == 1 })
+        assertEquals(1, requests.flatten().count { it.eventID == 2 })
     }
 
     @Test fun eventTakesSpeedFromTheNearestFix() = runBlocking {
         point(t0, speed = 20f); event(at = t0 + 5_000)
         sender.sendAll()
-        assertEquals(72, requests.flatten().first { it.eventID == 1 }.speed)
+        assertEquals(72, requests.flatten().first { it.eventID == 2 }.speed)
     }
 
     @Test fun photoGoesAloneAndIsDeletedOnlyWhenTaken() = runBlocking {
@@ -341,7 +341,7 @@ class IngestSenderTest {
         db.attachmentDao().insert(AttachmentEntity(localPath = "/no/existe.jpg", type = "OTHER", latitude = 0.0, longitude = 0.0, timestamp = t0))
         sender = newSender()
         assertEquals(1, sender.sendAll())
-        assertEquals(17, requests.single().single().eventID)
+        assertEquals(117, requests.single().single().eventID)
         assertEquals("la que no tiene archivo se descarta", 0, db.attachmentDao().getPendingCount().first())
     }
 
@@ -488,9 +488,9 @@ class IngestSenderTest {
         requests.clear()
         coEvery { prefs.assetId() } returns "1"
         assertEquals(3, sender.sendAll())
-        assertEquals(setOf(0, 1, 19), requests.flatten().map { it.eventID }.toSet())
+        assertEquals(setOf(1, 2, 119), requests.flatten().map { it.eventID }.toSet())
         assertTrue(requests.flatten().all { it.assetId == 1L })
-        assertEquals("AQID", requests.flatten().single { it.eventID == 19 }.photo)
+        assertEquals("AQID", requests.flatten().single { it.eventID == 119 }.photo)
         assertEquals(0, db.heldDao().count())
     }
 
@@ -579,5 +579,56 @@ class IngestSenderTest {
         assertEquals(null, db.locationDao().getMostRecent(last))
         point()
         assertEquals(last + 1, db.locationDao().getMostRecent(last)!!.id)
+    }
+
+    /** El registro lleva la hora en que se generó y la antigüedad real del fix. */
+    @Test fun aRecordCarriesItsOwnTimeAndTheAgeOfTheFix() = runBlocking {
+        val row = LocationEntity(latitude = -34.6, longitude = -58.4, accuracy = 5f, speed = 10f, heading = 90f,
+            altitude = 0.0, battery = 80, timestamp = t0, fixAgeSeconds = 12)
+        store.saveLocation(row, recordTimeMs = t0 + 12_000L)
+        val sent = db.queueDao().nextLight(emptyList(), 10).single()
+        assertEquals((t0 + 12_000L) / 1000, sent.epoch)
+        assertEquals(12, sent.posAge)
+        assertEquals(1, sent.eventID)
+        assertEquals("el recorrido conserva la hora del fix", t0, db.locationDao().getTrackSince(0).single().timestamp)
+    }
+
+    /** Los puntos entre dos registros son del teléfono: ni se envían ni cuentan como enviados. */
+    @Test fun trackPointsStayInThePhone() = runBlocking {
+        val row = LocationEntity(latitude = -34.6, longitude = -58.4, accuracy = 5f, speed = 10f, heading = 90f,
+            altitude = 0.0, battery = 80, timestamp = t0)
+        store.saveTrackPoint(row)
+        val second = store.saveTrackPoint(row.copy(timestamp = t0 + 5_000L))
+        assertEquals(0, queued())
+        assertTrue(db.locationDao().getUnsynced().isEmpty())
+        // El registro usa la fila del mismo fix, no la duplica.
+        assertEquals(second, store.saveLocation(row.copy(timestamp = t0 + 5_000L), t0 + 6_000L, trackId = second))
+        assertEquals(2, db.locationDao().getTrackSince(0).size)
+        assertEquals(listOf(second), db.locationDao().getUnsynced().map { it.id })
+        assertEquals(1, sender.sendAll())
+        assertTrue(db.locationDao().getUnsynced().isEmpty())
+        // Si la fila ya se borró, el registro se guarda igual.
+        store.saveLocation(row.copy(timestamp = t0 + 9_000L), t0 + 9_000L, trackId = 9_999L)
+        assertEquals(1, queued())
+    }
+
+    /** Un punto que queda en el teléfono no le da ubicación a un SOS ante el servidor. */
+    @Test fun aTrackPointDoesNotLocateTheSos() = runBlocking {
+        val sos = event(noPosition = true)
+        sender.sendUrgent(sos.queueId!!)
+        store.saveTrackPoint(LocationEntity(latitude = -34.6, longitude = -58.4, accuracy = 5f, speed = 10f, heading = 90f,
+            altitude = 0.0, battery = 80, timestamp = t0 + 5_000L))
+        assertEquals(1, db.eventDao().sosWithoutPosition())
+    }
+
+    /** TDESP: lo común espera al timer; un pedido urgente sale en el acto. */
+    @Test fun theDispatchTimerPacesTheSending() = runBlocking {
+        every { network.isOnline() } returns true
+        point(); sender.requestSend()
+        kotlinx.coroutines.delay(500)
+        assertEquals("espera al timer", 1, queued())
+        sender.requestSend(now = true)
+        kotlinx.coroutines.withTimeout(3_000) { while (queued() > 0) kotlinx.coroutines.delay(20) }
+        assertEquals(1, requests.size)
     }
 }

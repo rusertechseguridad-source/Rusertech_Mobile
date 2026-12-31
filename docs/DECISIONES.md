@@ -159,7 +159,7 @@ cambio está en `git log`; acá queda solo la regla vigente.
 - El conductor se registra **una sola vez** con el código de activación
   (UUID) que le da el operador y una selfie con guía de óvalo, sin librería
   de cámara nueva (cámara del sistema + guía antes + vista previa después).
-- Después, cada viaje y cada seguimiento libre piden su propio código.
+- Los viajes los asigna el servidor ("Viajes", más abajo).
 - El perfil (camión o custodia) lo decide la base, no el conductor
   (`PERFILES.md`).
 - Si `/activate` da 409 y `/auth` no confirma que es este teléfono, el
@@ -190,15 +190,55 @@ cambio está en `git log`; acá queda solo la regla vigente.
   app). Si el operador quiere cortar un viaje en curso, cierra el código del
   viaje en el servidor.
 
-### Modo de prueba de la ingesta (1.3.0, 10/12/2026)
+### Viajes (1.3.1, Matías y Gustavo, 31/12/2026)
 
-Mientras el servidor propio no tenga el canje del código por viaje, el APK
-**debug** arranca un seguimiento libre local cuando `/code` responde 404 sin
-el cuerpo del contrato, para poder probar `/ingest`. La release no lo tiene
-(`BuildConfig.DEBUG`, R8 borra la rama). Se apaga solo cuando el servidor
-implemente `/code`. ⚠️ de seguridad aceptado (Gustavo delegó la decisión
-técnica): los APK con este modo no se guardan en `versiones/` y no salen del
-teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
+- **Nadie escribe un código de viaje.** El servidor asigna los viajes; la app
+  los muestra en "Mis viajes". El que el administrador autorizó se inicia con un
+  botón; los demás, en gris. Contrato propuesto en `CONTRATO_SERVIDOR.md` (`/trip`).
+- Se quitó "Generar viaje" (el conductor cargaba origen, destino y carga): el
+  viaje viene armado del servidor.
+- Solo el literal `null` de `/trip/active` cierra un viaje desde el servidor; una
+  respuesta vacía o rara no lo toca.
+- El SOS está también en la bandeja: el pánico no depende de tener un viaje. Con el
+  seguimiento detenido, si sale con una posición vieja (la del último viaje), la app
+  pide una al GPS y la manda como posición.
+- Un 401 o 403 de `/trip` no corta el seguimiento ni borra la activación: lo
+  decide `/auth`. El 403 de `/ingest` sí lo corta (dado de baja).
+- Un inicio sin respuesta se verifica con `/trip/active`: si el servidor lo abrió,
+  el seguimiento arranca.
+- **Seguimiento de prueba:** mientras el servidor no tenga `/trip`, el APK **debug**
+  ofrece un seguimiento libre local para probar `/ingest`. La release no lo tiene
+  (`BuildConfig.DEBUG`). ⚠️ de seguridad aceptado (Gustavo delegó la decisión
+  técnica): ese APK no se guarda en `versiones/` ni sale del teléfono de pruebas.
+  Se quita antes de la primera entrega a un cliente.
+
+### Eventos, ritmo y datos (1.3.1, Matías y Gustavo, 31/12/2026)
+
+- **Números de `eventID`:** 1 a 28, tabla CERSAT; los propios, desde el 100
+  (número anterior + 100). Un número no cambia nunca de significado
+  (`util/Evento.kt`).
+- **TGEN:** un registro cada 30 s justos. Antes, en marcha, salía uno cada 5 s.
+  El mapa del teléfono sigue con un punto cada 5 s; **el recorrido del servidor
+  queda con uno cada 30 s** (unos 650 m a 80 km/h).
+- Un evento reinicia la cuenta. Fuera de ritmo salen solo la primera posición del
+  seguimiento, la primera después de un SOS sin una posición actual y, con el
+  teléfono dormido, la primera después de un registro sin GPS nuevo. Dormido, el
+  ritmo lo marcan los fixes: el registro sale con el más cercano a los 30 s.
+- **TDESP:** los envíos salen cada 5 s, a ritmo fijo; sin nada pendiente no hay
+  tráfico. El SOS sale en el acto. Con la pantalla apagada, el registro se envía
+  al generarse: el teléfono puede dormirse antes de los 5 s.
+- Las dos cuentas se ven en chico debajo de "Puntos pendientes". En custodia no:
+  el SOS silencioso reinicia la cuenta y la delataría.
+- **Dos posiciones no llevan nunca el mismo segundo** (el servidor descartaría la
+  segunda): si coinciden, la segunda sale con un segundo más, en `datetime` y en
+  `posAge`.
+- **Velocidad no medida:** si el GPS no la informa, `speed` no va. Un 0 parecería
+  un vehículo detenido.
+- **Consumo de datos:** todos los pedidos van por una misma conexión, que se
+  reutiliza mientras el servidor la mantenga. El APK de prueba escribe en el log
+  cada conexión nueva.
+- **Registro mal formado:** el servidor responde 200 con `accepted: 0` y la app lo
+  borra (Matías). Más adelante va a informar esos errores.
 
 ### Envío y borrado en el servidor propio (1.3.0, Gustavo, 15 a 26/12/2026)
 
@@ -215,24 +255,23 @@ teléfono de pruebas. Se quita antes de la primera entrega a un cliente.
   métricas muestran solo el último día. La foto se borra con el 200.
 - **`config`** guarda `activationID`, `assetID` y token, cifrados. Si la base
   del teléfono se dañara, habría que activarlo de nuevo.
-- **Ritmo:** nunca más de 30 s sin un registro, haya o no GPS (con el teléfono
-  dormido puede estirarse; sin wakelock permanente). Fijo, no configurable.
-  Para que con señal sea una posición y no un latido, el GPS quieto pasa de 30
-  a 25 s en camión.
+- **Ritmo:** un registro cada 30 s, haya o no GPS (con el teléfono dormido puede
+  estirarse; sin wakelock permanente). Fijo, no configurable. Para que con señal
+  lleve siempre una posición nueva, el GPS quieto pasa de 30 a 25 s en camión.
 - **`message`**: detalle y nota del evento o la foto; viaja desde el 28/12.
 - **`posAge`**: segundos desde la última posición, tope 255. Viaja
   desde el 28/12.
 - **Sin ninguna posición**, el registro sale igual, sin `lat`/`lon`, incluido
   el SOS. Con el seguimiento detenido, además se pide un fix y sale como una
   posición más.
-- **Envío:** apenas se guarda algo; con algo pendiente se mira cada 5 s si hay
-  red. Si el servidor falla, espera 15 s y prueba con un lote chico. Un lote
+- **Envío:** con algo pendiente, cada 5 s si hay red. Si el servidor falla, espera 15 s y prueba con un lote chico. Un lote
   que no toma se parte hasta aislar el registro que falla y el resto sale; lo
   rechazado nunca se descarta: se prueba a los 10 minutos (un SOS, al minuto)
   y, si el servidor sí toma los demás, después el doble, hasta 6 h (un SOS,
   hasta 10 min). **Un 200 siempre entrega y limpia la cola**
   (28/12), diga lo que diga `accepted`: 0 es un repetido que el servidor ya
-  tiene (medido con una foto) o, por ahora, otro del mismo segundo (P-91). Un registro inválido tiene que dar 400 (P-91).
+  tiene (medido con una foto) o uno mal formado. El servidor compara `assetID`,
+  `datetime` y `eventID`.
   Con un 500 o un 413 y sin poder entregar nada, prueba de a un registro cada
   15 s hasta que uno entre.
 - **Seguimiento que sigue si Android cierra la app** (26/12): retoma solo, al

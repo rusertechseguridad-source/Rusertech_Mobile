@@ -1,16 +1,15 @@
 openapi: 3.1.0
 info:
   title: Rusertech Mobile · servidor propio
-  version: 1.3.0
-  summary: Métodos del servidor propio que usa la app Android Rusertech Mobile 1.3.0.
+  version: 1.3.1
+  summary: Métodos del servidor propio que usa la app Android Rusertech Mobile 1.3.1.
   description: |
-    Contrato entre la app Android **Rusertech Mobile 1.3.0** y el **servidor propio**
+    Contrato entre la app Android **Rusertech Mobile 1.3.1** y el **servidor propio**
     `https://gps.rusertech.com:20779/` (código y base a cargo de Matías). Reemplaza a la API de
-    Vercel para la app 1.3.0; la 1.2.0 sigue documentada en `docs/openapi.yaml`.
+    Vercel para la app 1.3.x; la 1.2.0 sigue documentada en `docs/openapi.yaml`.
 
     **Solo figuran los métodos que ya responden en producción** (verificados desde el teléfono el
-    08/12/2026; `/ingest`, 13/12/2026). Los que la app todavía necesita (código por viaje, viaje y
-    cierre) se agregan acá cuando el servidor los tenga: ver "Métodos que faltan". Posiciones,
+    08/12/2026; `/ingest`, 13/12/2026). Los que la app todavía necesita (viajes) se agregan acá cuando el servidor los tenga: ver "Métodos que faltan". Posiciones,
     eventos, SOS y fotos van todos por `/ingest`: no hacen falta métodos aparte.
 
     La app es agnóstica al servidor: la URL base está en `app/build.gradle.kts`
@@ -44,27 +43,22 @@ info:
 
     ## Métodos que faltan
 
-    Rutas cortas propuestas al servidor: la app 1.3.0 ya las usa y hoy responden 404
-    (`GET /code/active` verificado el 08/12/2026):
+    Los viajes. La app 1.3.1 ya llama a estas rutas; el servidor todavía no las tiene. Formato
+    propuesto en `docs/CONTRATO_SERVIDOR.md`:
 
-    | Uso | Ruta que ya usa la app (propuesta) | Equivalente en la API anterior |
-    |---|---|---|
-    | Canjear el código por viaje o seguimiento libre | `POST /code` | `POST /api/v1/mobile/trip-authorizations` |
-    | Autorización vigente | `GET /code/active` | `GET /api/v1/mobile/trip-authorizations/active` |
-    | Cerrar el viaje o seguimiento | `POST /code/{id}/close` | `POST /api/v1/mobile/trip-authorizations/{authorizationID}/close` |
-    | Crear un viaje | `POST /trip` | `POST /api/v1/trips` |
-    | Viaje en curso de una patente | `GET /trip/active?plate=` | `GET /api/v1/trips/active` |
-    | Finalizar un viaje | `POST /trip/{id}/end` | `POST /api/v1/trips/{tripId}/complete` |
+    | Uso | Ruta |
+    |---|---|
+    | Lista de viajes del teléfono, con el autorizado y los programados | `GET /trip` |
+    | Iniciar un viaje autorizado | `POST /trip` |
+    | Viaje abierto en este teléfono | `GET /trip/active` |
+    | Cerrarlo | `POST /trip/{authorizationID}/close` |
 
-    Los cuerpos y las respuestas son los de la API anterior (`docs/openapi.yaml`) hasta que el
-    servidor defina los suyos. Si el servidor implementa estas rutas cortas, la app funciona sin
-    un APK nuevo; si elige otras, se cambian en un solo archivo (`Routes.kt`).
+    Reemplazan a `/code` (31/12/2026): nadie escribe un código por viaje. Si el servidor elige otras
+    rutas, se cambian en un solo archivo (`Routes.kt`).
 
-    **Regla para el 404 de los métodos nuevos:** cuando el recurso no existe (código, autorización
-    o viaje), el servidor responde 404 con el cuerpo `{"error":"not_found","message":"..."}`. La
-    app solo da algo por cerrado o borra estado local con ese cuerpo exacto. Un 404 sin cuerpo (lo
-    que responde hoy una ruta que el servidor no tiene) o con el JSON genérico de un framework
-    (`"error":"Not Found"`) se toma como error pasajero y se reintenta.
+    **Regla para el 404 de los viajes:** cuando el viaje no existe o es de otro teléfono, el servidor
+    responde 404 con `{"error":"not_found","message":"..."}`. En el cierre, la app lo da por cerrado; si el
+    servidor ya respondió la lista de viajes, también sin ese cuerpo. Por eso los cuatro métodos se publican juntos.
 
     Pendientes del servidor: P-84 y P-85 en `docs/PENDIENTES.md`.
   contact:
@@ -178,50 +172,51 @@ paths:
         juntos en una lista, sea 1 registro o cientos, ordenada por hora (hasta 500 registros
         por pedido, 25 en el primero después de una falla; con más pendiente, el siguiente lote sale enseguida). Cada foto sale
         después, en su propia lista de 1 registro, para que un SOS nunca espere detrás de varios MB.
-        Los SOS salen siempre primero, en su propio lote. Cada posición, evento o foto nueva dispara un envío de todo
-        lo pendiente si hay señal. Solo con
+        Los SOS salen siempre primero, en su propio lote. El SOS sale en el acto; el resto, cada
+        5 s como mucho, si hay algo pendiente y señal. Solo con
         el teléfono activado y el `assetID` guardado; si no, todo espera en el teléfono. Dentro del
         teléfono cada registro tiene un id propio para marcar o borrar lo confirmado; ese id no se
         envía.
 
-        - `datetime`: UTC, sin milisegundos. En una posición, la hora del fix GPS; en un evento o una
-          foto, cuándo ocurrió; en un latido, cuándo se emitió.
-        - `eventID`: entero (como en el Swagger del servidor), con la tabla que propuso Rusertech el
-          10/12/2026:
+        - `datetime`: UTC, sin milisegundos. Cuándo se generó el registro; en un evento o una
+          foto, cuándo ocurrió. La hora de la posición es `datetime − posAge`.
+        - `eventID`: entero. Del 1 al 28, tabla del protocolo CERSAT (Matías, 31/12/2026); lo que
+          CERSAT no contempla, desde el 100:
 
           | eventID | Qué es |
           |---|---|
-          | 0 | Posición GPS nueva |
-          | 1 | Pedido de ayuda (SOS) |
-          | 2 | Solicitud de contacto con el operador |
-          | 3 | Checkpoint |
-          | 4 | Incidente |
-          | 5 | Parada no declarada |
-          | 6 | Parada autorizada |
-          | 7 | Parada sanitaria |
-          | 8 | Destino intermedio |
-          | 9 | Reanudación del viaje |
-          | 10 | Batería baja |
-          | 11 | Latido: sigo activo sin GPS nuevo (última posición conocida, hora en que se emitió) |
-          | 16 | Foto: inicio de carga |
-          | 17 | Foto: entrega de carga |
-          | 18 | Foto: incidente |
-          | 19 | Foto: otra |
+          | 1 | Posición |
+          | 2 | Pánico (SOS) |
+          | 3 a 28 | Resto de la tabla CERSAT; la app todavía no los manda |
+          | 102 | Solicitud de contacto con el operador |
+          | 103 | Checkpoint |
+          | 104 | Incidente |
+          | 105 | Parada no declarada |
+          | 106 | Parada autorizada |
+          | 107 | Parada sanitaria |
+          | 108 | Destino intermedio |
+          | 109 | Reanudación del viaje |
+          | 110 | Batería baja del teléfono |
+          | 116 | Foto: inicio de carga |
+          | 117 | Foto: entrega de carga |
+          | 118 | Foto: incidente |
+          | 119 | Foto: otra |
 
-          Reservados para custodia: 12 coacción, 13 sin respuesta, 14 check-in, 15 silencio. Un
-          número asignado no cambia de significado.
+          Reservados para custodia: 112 coacción, 113 sin respuesta, 114 check-in, 115 silencio. Un
+          número asignado no cambia de significado. Lo cargado hasta el 31/12/2026 tiene los números
+          anteriores (0 posición, 1 SOS, 2 a 19 lo propio, 11 latido).
         - Eventos: la posición y la batería del momento en que ocurrieron; `speed` y `course` de la
           posición GPS más cercana en el tiempo (hasta 60 s). Sin una cercana, no se mandan.
           Las notas y el detalle del evento (categoría del incidente, lugar de la parada) van
           en `message`; sin texto, el campo no se manda.
-        - Con el seguimiento activo hay un registro cada 30 s como mucho, haya o no GPS (sin una
-          posición nueva, el latido 11). Con el teléfono dormido por Android puede estirarse.
+        - Con el seguimiento activo hay un registro cada 30 s, haya o no GPS; un evento reinicia
+          la cuenta. Los envíos salen cada 5 s como mucho y por una misma conexión. Con el teléfono dormido por Android puede estirarse.
         - `lat`/`lon`: redondeados a 5 decimales (~1 m).
-        - `speed`: km/h, entero. `course`: grados, entero de 0 a 359; 0 también cuando el GPS no da
-          rumbo (el teléfono quieto, por ejemplo).
+        - `speed`: km/h, entero. No va si el GPS no la midió. `course`: grados, entero de 0 a 359; 0 también cuando el GPS no da
+          rumbo. No se manda si `speed` es 0 o no va.
         - `assetID`: entero, el del 201 de `/activate` (12/12/2026; antes era `asset` texto).
         - `bat`: % en negativo, 0 a -100 (confirmado el 12/12/2026). No se manda si no se conoce.
-        - `photo`: solo en los registros de foto (16 a 19), JPEG en base64 (hasta 1280 px de lado,
+        - `photo`: solo en los registros de foto (116 a 119), JPEG en base64 (hasta 1280 px de lado,
           ~500 KB; ~700 KB en base64), con la hora, la posición y la batería de la toma
           (si la toma no tuvo posición, la última guardada; sin ninguna, va sin `lat`/`lon`). Sin foto, el campo no se
           manda. El servidor tiene que aceptar pedidos de al menos 1 MB.
@@ -229,7 +224,7 @@ paths:
 
         Respuestas: 200 = recibido: los registros salen de la cola del teléfono, que conserva una
         copia para el mapa y las métricas hasta cerrar el recorrido o 24 h. En una foto, el 200
-        borra la imagen. `accepted` cuenta solo los registros nuevos (0 = repetido). 400, 413, 422 o 500 = no tomado: la app
+        borra la imagen. `accepted` cuenta solo los registros nuevos (0 = repetido, o mal formado: se pierde). 400, 413, 422 o 500 = no tomado: la app
         parte el lote a la mitad hasta aislar el registro que falla y manda el resto; **no
         descarta** los rechazados y los vuelve a probar a los 10 minutos, después el doble, hasta 6 h (un SOS, al minuto y hasta 10 min). 401 = token vencido o inválido: la app pide uno nuevo. **403 =
         acceso dado de baja: la app detiene el seguimiento; no usarlo para ningún otro error.** Timeout o
@@ -250,19 +245,21 @@ paths:
                 $ref: '#/components/schemas/IngestPoint'
             examples:
               posiciones:
-                summary: Dos posiciones (datos de ejemplo)
+                summary: Una posición y un SOS (datos de ejemplo)
                 value:
                   - assetID: 38
                     datetime: '2026-12-09T23:48:55Z'
-                    eventID: 0
+                    posAge: 0
+                    eventID: 1
                     lat: -37.47555
                     lon: -69.35324
-                    speed: 0
+                    speed: 10
                     course: 123
                     bat: -65
                   - assetID: 38
                     datetime: '2026-12-09T23:58:55Z'
-                    eventID: 1
+                    posAge: 12
+                    eventID: 2
                     lat: -37.41555
                     lon: -69.25324
                     bat: -32
@@ -284,7 +281,7 @@ paths:
                 accepted: 2
                 elapsedMs: 35
         '400':
-          description: Cuerpo inválido. La app aísla el registro inválido partiendo el lote, manda el resto y conserva el rechazado (lo repite a los 10 minutos, después más espaciado).
+          description: Cuerpo que no es JSON o lista vacía. Un registro mal formado no da 400 sino 200 sin sumar en `accepted`. Ante un 400 la app aísla el registro inválido partiendo el lote, manda el resto y conserva el rechazado (lo repite a los 10 minutos, después más espaciado).
         '401':
           description: Token inválido o vencido. La app pide uno nuevo con `/auth`.
         '403':
@@ -340,11 +337,16 @@ components:
         datetime:
           type: string
           format: date-time
-          description: UTC, ISO 8601 sin milisegundos (`2026-12-09T23:48:55Z`). Hora del fix GPS; en un evento o foto, cuándo ocurrió; en un latido, cuándo se emitió.
-        eventID:
+          description: UTC, ISO 8601 sin milisegundos (`2026-12-09T23:48:55Z`). Cuándo se generó el registro; en un evento o foto, cuándo ocurrió.
+        posAge:
           type: integer
           minimum: 0
-          description: Tipo de registro (tabla en la descripción de `/ingest`). 0 = posición.
+          maximum: 255
+          description: "Segundos desde la última posición: 0 = posición nueva; 255 = 255 s o más, o nunca hubo una."
+        eventID:
+          type: integer
+          minimum: 1
+          description: Tipo de registro (tabla en la descripción de `/ingest`). 1 = posición.
         lat:
           type: number
           minimum: -90
@@ -358,12 +360,12 @@ components:
         speed:
           type: integer
           minimum: 0
-          description: Velocidad en km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va.
+          description: Velocidad en km/h. En un evento, la de la posición GPS más cercana (hasta 60 s); sin una cercana, no va. En una posición, no va si repite una anterior o si el GPS no la midió.
         course:
           type: integer
           minimum: 0
           maximum: 359
-          description: Rumbo en grados (0 si el GPS no lo da). En un evento, igual que `speed`.
+          description: Rumbo en grados (0 si el GPS no lo da). No va si `speed` es 0 o no va.
         bat:
           type: integer
           minimum: -100
@@ -372,12 +374,7 @@ components:
         photo:
           type: string
           contentEncoding: base64
-          description: Foto JPEG en base64, solo en los registros de foto (eventID 16 a 19). Sin foto, el campo no se manda (15/12/2026).
-        posAge:
-          type: integer
-          minimum: 0
-          maximum: 255
-          description: "Segundos desde la última posición: 0 = posición nueva; 255 = 255 s o más, o nunca hubo una."
+          description: Foto JPEG en base64, solo en los registros de foto (eventID 116 a 119). Sin foto, el campo no se manda (15/12/2026).
         message:
           type: string
           description: "Detalle y nota del evento o de la foto. Sin texto, el campo no se manda."

@@ -115,4 +115,35 @@
     <string name="splash_contact_operator">Avisar al operador por WhatsApp</string>
     <string name="splash_storage_whatsapp">Hola, la app no abre: dice que no puede abrir sus datos. ¿Qué hago?</string>
     <string name="splash_retry">Volver a intentar</string>
+
+    <!-- Bandeja de viajes -->
+    <string name="trips_title">Mis viajes</string>
+    <string name="trips_loading">Buscando tus viajes…</string>
+    <string name="trips_empty">No tenés viajes asignados.\n\nCuando el operador te asigne uno, aparece acá solo.</string>
+    <string name="trips_offline">Sin conexión. La lista se actualiza sola cuando vuelva la señal.</string>
+    <string name="trips_unavailable">No se pudo leer la lista de viajes. Se vuelve a intentar sola; si sigue igual, avisá al operador.</string>
+    <string name="trips_not_recognized">El servidor no reconoce este teléfono. Avisá al operador.</string>
+    <string name="trips_pending_close">Viaje anterior finalizado. El cierre está guardado y se envía solo.</string>
+    <string name="trips_location_off">La ubicación del teléfono está apagada. Encendela: sin ella no se sabe dónde estás.</string>
+    <string name="trips_read_at">Lista de las %1$s</string>
+    <string name="trips_other_open">Ya tenías abierto el viaje %1$s: se sigue con ese.</string>
+    <string name="trips_confirm">¿Iniciar ahora? Empieza el seguimiento.</string>
+    <string name="trips_confirm_yes">Iniciar</string>
+    <string name="trips_confirm_no">Cancelar</string>
+    <string name="trips_ready">Listo para iniciar</string>
+    <string name="trips_waiting">Falta que lo autorice el operador</string>
+    <string name="trips_departure">Salida %1$s</string>
+    <string name="trips_plate">Patente %1$s</string>
+    <string name="trips_number">Viaje %1$s</string>
+    <string name="trips_free">Seguimiento libre</string>
+    <string name="trips_start">Iniciar viaje</string>
+    <string name="trips_start_free">Iniciar seguimiento</string>
+    <string name="trips_refresh">Actualizar</string>
+    <string name="trips_refreshing">Actualizando…</string>
+    <string name="trips_contact">Consultar al operador por WhatsApp</string>
+    <string name="trips_whatsapp">Hola, tengo una consulta sobre mis viajes en %1$s.</string>
+    <string name="trips_test">Seguimiento de prueba (solo versión de prueba)</string>
+    <!-- Timers de control de la pantalla principal -->
+    <string name="timer_record">TGEN · próximo registro</string>
+    <string name="timer_dispatch">TDESP · próximo envío</string>
 </resources>

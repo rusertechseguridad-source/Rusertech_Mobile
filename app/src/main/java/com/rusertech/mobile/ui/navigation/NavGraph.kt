@@ -19,11 +19,10 @@ import com.rusertech.mobile.ui.events.EventsScreen
 import com.rusertech.mobile.ui.splash.SplashRoute
 import com.rusertech.mobile.ui.splash.StartDestination
 import com.rusertech.mobile.ui.tracking.TrackingScreen
-import com.rusertech.mobile.ui.tripcode.TripCodeScreen
-import com.rusertech.mobile.ui.tripcode.TripCodeViewModel
+import com.rusertech.mobile.ui.trips.TripsScreen
 
 /**
- * 1.3.0: activación del teléfono (código + selfie) → menú con código → seguimiento. Cada fin
+ * 1.3.0: activación del teléfono (código + selfie) → bandeja de viajes → seguimiento. Cada fin
  * de etapa vuelve a "splash", que decide el destino con el estado guardado.
  */
 @Composable
@@ -44,9 +43,8 @@ fun RusertechNavHost(navController: NavHostController = rememberNavController())
     LaunchedEffect(hasActivation, route) {
         if (hasActivation == true) hadActivation = true
         if (hasActivation == false && route != null && route != "splash") {
-            // Código y viaje no existen sin activación: ahí se vuelve siempre.
-            val needsCode = route == "trip_code" || route == "create_trip"
-            if ((hadActivation || needsCode) && route != "activation") go("activation")
+            // Sin activación no hay viajes: ahí se vuelve siempre.
+            if ((hadActivation || route == "trips") && route != "activation") go("activation")
             hadActivation = false
         }
     }
@@ -57,32 +55,13 @@ fun RusertechNavHost(navController: NavHostController = rememberNavController())
                 when (dest) {
                     StartDestination.TRACKING -> go("tracking")
                     StartDestination.ACTIVATION -> go("activation")
-                    StartDestination.TRIP_CODE -> go("trip_code")
-                    StartDestination.CREATE_TRIP -> go("create_trip")
+                    StartDestination.TRIPS -> go("trips")
                     StartDestination.LOADING -> Unit
                 }
             })
         }
         composable("activation") { ActivationScreen(onActivated = { go("splash") }) }
-        composable("trip_code") {
-            TripCodeScreen(onNext = { next ->
-                when (next) {
-                    TripCodeViewModel.Next.Tracking -> go("tracking")
-                    TripCodeViewModel.Next.CreateTrip -> go("create_trip")
-                    TripCodeViewModel.Next.Activation -> go("splash")
-                }
-            })
-        }
-        composable("create_trip") {
-            val hasPrevious = navController.previousBackStackEntry != null
-            com.rusertech.mobile.ui.mode.CreateTripScreen(
-                onCodeCancelled = if (hasPrevious) null else ({ go("splash") }),
-                onTripCreated = { go("tracking") },
-                // Desde el código o el arranque no hay pantalla anterior: el
-                // viaje autorizado se crea acá, no se vuelve atrás.
-                onBack = { if (navController.previousBackStackEntry != null) navController.popBackStack() }
-            )
-        }
+        composable("trips") { TripsScreen(onStarted = { go("tracking") }) }
         composable("tracking") {
             TrackingScreen(
                 onLogout = { go("splash") },
@@ -90,8 +69,7 @@ fun RusertechNavHost(navController: NavHostController = rememberNavController())
                 onNavigateToEvents = { navController.navigate("events") },
                 onNavigateToAttachments = { navController.navigate("attachments") },
                 onNavigateToMap = { navController.navigate("map") },
-                onNavigateToMetrics = { navController.navigate("metrics") },
-                onNavigateToCreateTrip = { navController.navigate("create_trip") }
+                onNavigateToMetrics = { navController.navigate("metrics") }
             )
         }
         composable("events") { EventsScreen(onBack = { navController.popBackStack() }) }
